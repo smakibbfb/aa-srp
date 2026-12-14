@@ -6,6 +6,9 @@ various functionalities such as rendering dashboards, managing SRP links, and
 processing user requests.
 """
 
+# Standard Library
+import re
+
 # Third Party
 from eve_sde.models import ItemType
 
@@ -13,11 +16,16 @@ from eve_sde.models import ItemType
 from django.contrib import messages
 from django.contrib.auth.decorators import permission_required
 from django.core.handlers.wsgi import WSGIRequest
+from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+
+# Django ESI
+from esi.decorators import token_required
+from esi.models import Token
 
 # Alliance Auth
 from allianceauth.authentication.decorators import permissions_required
@@ -25,7 +33,8 @@ from allianceauth.eveonline.models import EveCharacter
 from allianceauth.services.hooks import get_extension_logger
 
 # AA SRP
-from aasrp.constants import KILLBOARD_DATA
+from aasrp.app_settings import fittings_installed
+from aasrp.constants import ESI_SCOPE_UI_OPEN_WINDOW, KILLBOARD_DATA
 from aasrp.form import (
     SrpLinkForm,
     SrpLinkUpdateForm,
@@ -42,6 +51,10 @@ from aasrp.providers.applogger import AppLogger
 
 # Initialize a logger with a custom tag for the AA SRP application
 logger = AppLogger(my_logger=get_extension_logger(__name__))
+
+if fittings_installed():
+    # Third Party
+    from fittings.models import Doctrine
 
 
 @permission_required("aasrp.basic_access")
@@ -75,7 +88,10 @@ def srp_links(request: WSGIRequest, show_all_links: bool = False) -> HttpRespons
     logger.info(msg=logger_message)
 
     # Prepare the context for rendering the dashboard
-    context = {"show_all_links": show_all_links}
+    context = {
+        "show_all_links": show_all_links,
+        "total_srp_cost": SrpLink.total_srp_cost(),
+    }
 
     return render(
         request=request, template_name="aasrp/dashboard.html", context=context
@@ -143,7 +159,7 @@ def user_settings(request: WSGIRequest) -> HttpResponse:
     if request.method == "POST":
         # Populate the form with the submitted data and the current settings instance
         user_settings_form = UserSettingsForm(
-            data=request.POST, instance=current_user_settings
+            data=request.POST, instance=current_user_settings, user=request.user
         )
 
         # If the form is valid, save the data to the database
@@ -157,16 +173,70 @@ def user_settings(request: WSGIRequest) -> HttpResponse:
             return redirect("aasrp:user_settings")
     else:
         # Create a form instance pre-filled with the current user settings
-        user_settings_form = UserSettingsForm(instance=current_user_settings)
+        user_settings_form = UserSettingsForm(
+            instance=current_user_settings, user=request.user
+        )
 
     # Log the access to the user settings view
     logger.info(f"User settings view called by {request.user}")
 
     # Prepare the context for rendering the template
-    context = {"user_settings_form": user_settings_form}
+    context = {
+        "user_settings_form": user_settings_form,
+        "can_use_ui_character": "ui_character" in user_settings_form.fields,
+    }
 
     # Render the user settings template with the provided context
     return render(request, "aasrp/user-settings.html", context)
+
+
+@permissions_required(("aasrp.manage_srp", "aasrp.manage_srp_requests"))
+@token_required(scopes=[ESI_SCOPE_UI_OPEN_WINDOW])
+def add_ui_character(request: WSGIRequest, token: Token) -> HttpResponseRedirect:
+    """
+    Add a character to be used for opening windows in the EVE client.
+
+    The user is sent through EVE SSO to grant the UI scope, and the selected
+    character is then saved as their UI character.
+
+    :param request: The HTTP request object.
+    :type request: WSGIRequest
+    :param token: The ESI token returned by EVE SSO.
+    :type token: Token
+    :return: A redirect to the user settings page.
+    :rtype: HttpResponseRedirect
+    """
+
+    try:
+        character = EveCharacter.objects.get(
+            character_id=token.character_id,
+            character_ownership__user=request.user,
+        )
+    except EveCharacter.DoesNotExist:
+        messages.error(
+            request,
+            _(
+                "{character} is not one of your registered characters. "
+                "Please add it to Auth first."
+            ).format(character=token.character_name),
+        )
+
+        return redirect("aasrp:user_settings")
+
+    current_user_settings = get_user_settings(user=request.user)
+    current_user_settings.ui_character = character
+    current_user_settings.save(update_fields=["ui_character"])
+
+    logger.info(f"{request.user} set {character} as their UI character")
+
+    messages.success(
+        request,
+        _("{character} will now be used for in-game UI actions.").format(
+            character=character.character_name
+        ),
+    )
+
+    return redirect("aasrp:user_settings")
 
 
 @permissions_required(("aasrp.manage_srp", "aasrp.create_srp"))
@@ -200,6 +270,7 @@ def srp_link_add(request: WSGIRequest) -> HttpResponse:
             fleet_type = form.cleaned_data["fleet_type"]
             fleet_doctrine = form.cleaned_data["fleet_doctrine"]
             aar_link = form.cleaned_data["aar_link"]
+            debrief_link = form.cleaned_data["debrief_link"]
 
             # Create and save the new SRP link.
             srp_link = SrpLink(
@@ -208,7 +279,7 @@ def srp_link_add(request: WSGIRequest) -> HttpResponse:
                 fleet_type=fleet_type,
                 fleet_doctrine=fleet_doctrine,
                 aar_link=aar_link,
-                fleet_commander=request.user.profile.main_character,
+                debrief_link=debrief_link,
                 creator=request.user,
             )
             srp_link.save()
@@ -229,6 +300,10 @@ def srp_link_add(request: WSGIRequest) -> HttpResponse:
 
     # Render the form template with the provided context.
     context = {"form": form}
+
+    # If the fittings app is installed, include doctrines in the context for the template.
+    if fittings_installed():
+        context["doctrines"] = Doctrine.objects.all().values("name").order_by("name")
 
     return render(request=request, template_name="aasrp/link-add.html", context=context)
 
@@ -275,15 +350,36 @@ def srp_link_edit(request: WSGIRequest, srp_code: str) -> HttpResponse:
 
         return redirect("aasrp:srp_links")
 
+    # Check if the user has permission to edit the SRP link
+    # If the user does not have the "manage_srp_requests" permission and is not the creator of the SRP link, they are denied access.
+    if (
+        not request.user.has_perm("aasrp.manage_srp_requests")
+        and srp_link.creator != request.user
+    ):
+        messages.error(
+            request=request,
+            message=_("You do not have permission to edit this SRP link."),
+        )
+
+        return redirect("aasrp:srp_links")
+
     # If this is a POST request, we need to process the form data.
     if request.method == "POST":
         form = SrpLinkUpdateForm(data=request.POST, instance=srp_link)
 
         if form.is_valid():
             srp_link.aar_link = form.cleaned_data["aar_link"]
+            srp_link.debrief_link = form.cleaned_data["debrief_link"]
             srp_link.save()
 
-            messages.success(request, _("AAR link changed"))
+            messages.success(request, _("AAR/BR and/or debrief link updated"))
+
+            logger.info(
+                msg=(
+                    "AAR/BR and/or debrief link updated: "
+                    f"SRP code: {srp_code} | User: {request_user}"
+                )
+            )
 
             return redirect("aasrp:srp_links")
     else:
@@ -341,52 +437,56 @@ def _save_srp_request(  # pylint: disable=too-many-arguments, too-many-positiona
 
     logger.debug(msg=f"Ship type {srp_request__ship.name}")
 
-    # Create the SRP request object
-    srp_request = SrpRequest.objects.create(
-        killboard_link=killmail_link,
-        creator=creator,
-        srp_link=srp_link,
-        character=srp_request__character,
-        ship=srp_request__ship,
-        loss_amount=ship_value,
-        post_time=post_time,
-    )
-
-    # Create comments for the SRP request
-    RequestComment.objects.bulk_create(
-        [
-            RequestComment(
-                srp_request=srp_request,
-                comment_type=RequestComment.Type.REQUEST_ADDED,
-                creator=creator,
-                new_status=SrpRequest.Status.PENDING,
-            ),
-            RequestComment(
-                comment=additional_info,
-                srp_request=srp_request,
-                comment_type=RequestComment.Type.REQUEST_INFO,
-                creator=creator,
-            ),
-        ]
-    )
-
     # Retrieve insurance information for the ship type
     insurance_information = SrpRequest.objects.get_insurance_for_ship_type(
         ship_type_id=ship_type_id
     )
 
-    # Create insurance entries for the SRP request
-    Insurance.objects.bulk_create(
-        [
-            Insurance(
-                srp_request=srp_request,
-                insurance_level=level.name,
-                insurance_cost=level.cost,
-                insurance_payout=level.payout,
+    # All upstream lookups are done, so either everything below is saved or nothing is
+    with transaction.atomic():
+        srp_request = SrpRequest.objects.create(
+            killboard_link=killmail_link,
+            killmail_id=int(
+                SrpRequest.objects.get_killmail_id(killmail_link=killmail_link)
+            ),
+            creator=creator,
+            srp_link=srp_link,
+            character=srp_request__character,
+            ship=srp_request__ship,
+            loss_amount=ship_value,
+            post_time=post_time,
+        )
+
+        RequestComment.objects.bulk_create(
+            [
+                RequestComment(
+                    srp_request=srp_request,
+                    comment_type=RequestComment.Type.REQUEST_ADDED,
+                    creator=creator,
+                    new_status=SrpRequest.Status.PENDING,
+                ),
+                RequestComment(
+                    comment=additional_info,
+                    srp_request=srp_request,
+                    comment_type=RequestComment.Type.REQUEST_INFO,
+                    creator=creator,
+                ),
+            ]
+        )
+
+        # Not all ship types are insurable (e.g. capsules), or the ESI call may have failed
+        if insurance_information is not None:
+            Insurance.objects.bulk_create(
+                [
+                    Insurance(
+                        srp_request=srp_request,
+                        insurance_level=level.name,
+                        insurance_cost=level.cost,
+                        insurance_payout=level.payout,
+                    )
+                    for level in insurance_information.levels
+                ]
             )
-            for level in insurance_information.levels
-        ]
-    )
 
     # Log the creation of the SRP request
     logger.info(
@@ -409,7 +509,9 @@ def _save_srp_request(  # pylint: disable=too-many-arguments, too-many-positiona
 
 
 @permission_required("aasrp.basic_access")
-def request_srp(request: WSGIRequest, srp_code: str) -> HttpResponse:
+def request_srp(  # pylint: disable=too-many-branches
+    request: WSGIRequest, srp_code: str
+) -> HttpResponse:
     """
     Handle the SRP request form.
 
@@ -477,26 +579,26 @@ def request_srp(request: WSGIRequest, srp_code: str) -> HttpResponse:
 
             # Parse killmail
             try:
-                srp_kill_link_id = SrpRequest.objects.get_kill_id(
-                    killboard_link=submitted_killmail_link
-                )
-                killmail_info = SrpRequest.objects.get_kill_data(
-                    killmail_id=srp_kill_link_id, loss_value_field=loss_value_field
+                killmail_info = SrpRequest.objects.get_killmail_data(
+                    killmail_link=submitted_killmail_link,
+                    loss_value_field=loss_value_field,
                 )
             except ValueError as err:
                 # Invalid killmail
                 error_message_text = (
                     _(
-                        "Something went wrong, your kill mail ({submitted_killmail_link}) could not be parsed: {error}"
+                        "Something went wrong, your killmail "
+                        "({submitted_killmail_link}) could not be parsed: {error}"
                     ).format(  # pylint: disable=consider-using-f-string
                         submitted_killmail_link=submitted_killmail_link, error=str(err)
                     )
                     if str(err)
-                    else (
-                        "Your kill mail link ({submitted_killmail_link}) is invalid or "
+                    else _(
+                        "Your killmail link ({submitted_killmail_link}) is invalid or "
                         "the zKillboard API is not answering at the moment. "
                         "Please make sure you are using either {zkillboard_base_url}, "
-                        "{evekb_base_url} or {evekill_base_url}"
+                        "{evekb_base_url}, {evekill_base_url} or the external link "
+                        "link from your in-game kill report."
                     ).format(  # pylint: disable=consider-using-f-string
                         submitted_killmail_link=submitted_killmail_link,
                         zkillboard_base_url=KILLBOARD_DATA["zKillboard"]["base_url"],
@@ -512,19 +614,58 @@ def request_srp(request: WSGIRequest, srp_code: str) -> HttpResponse:
             if request.user.character_ownerships.filter(
                 character__character_id=killmail_info["victim_id"]
             ).exists():
-                # Save the SRP request
-                srp_request = _save_srp_request(
-                    request=request,
-                    srp_link=srp_link,
-                    killmail_link=submitted_killmail_link,
-                    ship_type_id=killmail_info["ship_type_id"],
-                    ship_value=killmail_info["ship_value"],
-                    victim_id=killmail_info["victim_id"],
-                    additional_info=srp_request_additional_info,
-                )
+                killmail_id = killmail_info.get("killmail_id")
 
-                # Send a message to the srp team in their discord channel.
-                notify_srp_team(srp_request=srp_request)
+                if re.match(
+                    KILLBOARD_DATA["zkillboard_post_esi"]["base_url_regex"],
+                    submitted_killmail_link,
+                ):
+                    submitted_killmail_link = (
+                        f"https://zkillboard.com/kill/{killmail_id}/"
+                    )
+
+                # Save the SRP request
+                try:
+                    srp_request = _save_srp_request(
+                        request=request,
+                        srp_link=srp_link,
+                        killmail_link=submitted_killmail_link,
+                        ship_type_id=killmail_info["ship_type_id"],
+                        ship_value=killmail_info["ship_value"],
+                        victim_id=killmail_info["victim_id"],
+                        additional_info=srp_request_additional_info,
+                    )
+                except IntegrityError:
+                    # Lost the race against a concurrent submission of the same killmail
+                    if killmail_id is None:
+                        try:
+                            killmail_id = SrpRequest.objects.get_killmail_id(
+                                killmail_link=submitted_killmail_link
+                            )
+                        except ValueError:
+                            killmail_id = None
+
+                    duplicate_exists = (
+                        SrpRequest.objects.filter(killmail_id=killmail_id).exists()
+                        if killmail_id is not None
+                        else SrpRequest.objects.filter(
+                            killboard_link=submitted_killmail_link
+                        ).exists()
+                    )
+
+                    if not duplicate_exists:
+                        raise
+
+                    messages.error(
+                        request=request,
+                        message=_(
+                            "There is already an SRP request for this killmail. "
+                            "Please check if you got the right one."
+                        ),
+                    )
+                else:
+                    # Send a message to the srp team in their discord channel.
+                    notify_srp_team(srp_request=srp_request)
 
                 return redirect(to="aasrp:srp_links")
 
@@ -642,6 +783,9 @@ def srp_link_view_requests(request: WSGIRequest, srp_code: str) -> HttpResponse:
             "accept_request": SrpRequestAcceptForm(),
             "accept_rejected_request": SrpRequestAcceptRejectedForm(),
         },
+        "payout_editable_mode": Setting.objects.get_setting(
+            setting_key=Setting.Field.PAYOUT_EDITABLE_MODE
+        ),
     }
 
     # Render the view with the provided context

@@ -5,7 +5,9 @@ This module provides custom Django template tags for the AA SRP application.
 """
 
 # Django
+from django.core.handlers.wsgi import WSGIRequest
 from django.template.defaulttags import register
+from django.utils.safestring import mark_safe
 
 # Alliance Auth
 from allianceauth.authentication.models import User
@@ -13,6 +15,9 @@ from allianceauth.framework.api.user import get_main_character_name_from_user
 from allianceauth.services.hooks import get_extension_logger
 
 # AA SRP
+from aasrp.helper.icons import dashboard_action_icons, get_srp_request_action_icons
+from aasrp.helper.srp_data import get_first_line
+from aasrp.models import SrpLink
 from aasrp.providers.applogger import AppLogger
 
 # Initialize a logger with a custom tag for the AA SRP module
@@ -118,3 +123,62 @@ def main_character_alliance_id(user: User) -> int:
         return_value = 1
 
     return return_value
+
+
+@register.filter
+def srp_link_actions(srp_link: SrpLink, request: WSGIRequest) -> str:
+    """
+    Get the HTML for the actions available for a given SRP link.
+
+    {{ srp_link|srp_link_actions:request }}
+
+    :param srp_link: The SRP link object to retrieve actions for.
+    :type srp_link: SrpLink
+    :param request: The WSGIRequest object representing the current request.
+    :type request: WSGIRequest
+    :return: The HTML string representing the actions for the SRP link.
+    :rtype: str
+    """
+
+    if not srp_link:
+        return ""
+
+    # Return the HTML for the dashboard action icons for the given SRP link
+    return mark_safe(dashboard_action_icons(request=request, srp_link=srp_link))
+
+
+@register.simple_tag(takes_context=True)
+def srp_request_action_icons(context, srp_link, srp_request):
+    """
+    Get the HTML for the action icons available for a given SRP request.
+
+    :param context: The template context, which includes the request object.
+    :param srp_link: The SRP link object associated with the request.
+    :param srp_request: The SRP request object for which to retrieve action icons.
+    :return: The HTML string representing the action icons for the SRP request.
+    :rtype: str
+    """
+
+    request = context["request"]
+
+    if not any(
+        request.user.has_perm(permission)
+        for permission in ("aasrp.manage_srp", "aasrp.manage_srp_requests")
+    ):
+        return ""
+
+    return mark_safe(get_srp_request_action_icons(request, srp_link, srp_request))
+
+
+@register.filter
+def first_line_excerpt(text: str) -> str:
+    """
+    Get the first non-empty line of a text.
+
+    :param text: The text, which may span multiple lines.
+    :type text: str
+    :return: The first non-empty line without surrounding whitespace, or an empty string.
+    :rtype: str
+    """
+
+    return get_first_line(text)

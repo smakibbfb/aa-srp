@@ -7,13 +7,21 @@ from typing import Any
 
 # Third Party
 from aiopenapi3 import ContentTypeError
-from aiopenapi3.errors import HTTPClientError, RequestError
+from aiopenapi3.errors import RequestError
 from httpx2 import Response
+
+# Django ESI
+from esi.exceptions import (
+    ESIBucketLimitException,
+    ESIErrorLimitException,
+    HTTPClientError,
+    HTTPNotModified,
+    HTTPServerError,
+)
+from esi.openapi_clients import ESIClientProvider, EsiOperation
 
 # Alliance Auth
 from allianceauth.services.hooks import get_extension_logger
-from esi.exceptions import HTTPNotModified
-from esi.openapi_clients import ESIClientProvider, EsiOperation
 
 # AA SRP
 from aasrp import (
@@ -36,7 +44,11 @@ esi = ESIClientProvider(
     ua_version=__version__,
     ua_url=__github_url__,
     # Specify the ESI operations that this client will support.
-    operations=["GetKillmailsKillmailIdKillmailHash", "GetInsurancePrices"],
+    operations=[
+        # "GetKillmailsKillmailIdKillmailHash",
+        "GetInsurancePrices",
+        "PostUiOpenwindowInformation",
+    ],
 )
 
 
@@ -118,8 +130,12 @@ class ESIHandler:
             )
 
             esi_result = None
-        except (HTTPClientError, RequestError) as exc:
+        except (HTTPClientError, HTTPServerError, RequestError) as exc:
             logger.error(msg=f"Error while fetching data from ESI: {str(exc)}")
+
+            esi_result = None
+        except (ESIErrorLimitException, ESIBucketLimitException) as exc:
+            logger.warning(msg=f"ESI rate limit hit, request not sent: {str(exc)}")
 
             esi_result = None
 

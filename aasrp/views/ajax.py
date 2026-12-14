@@ -12,14 +12,18 @@ import json
 # Django
 from django.contrib.auth.decorators import permission_required
 from django.core.handlers.wsgi import WSGIRequest
-from django.db.models import Q
+from django.db.models import F, Q, Value
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse, HttpResponseNotFound, JsonResponse
 from django.shortcuts import render
 from django.utils.translation import gettext_lazy as _
 
 # Alliance Auth
 from allianceauth.authentication.decorators import permissions_required
-from allianceauth.framework.api.user import get_main_character_name_from_user
+from allianceauth.framework.api.user import (
+    get_main_character_name_from_user,
+    get_sentinel_user,
+)
 from allianceauth.services.hooks import get_extension_logger
 
 # AA SRP
@@ -31,204 +35,18 @@ from aasrp.form import (
 )
 from aasrp.helper.character import get_formatted_character_name
 from aasrp.helper.eve_images import get_type_render_url_from_type_id
-from aasrp.helper.icons import (
-    copy_to_clipboard_icon,
-    dashboard_action_icons,
-    get_srp_request_action_icons,
-    get_srp_request_status_icon,
-)
 from aasrp.helper.notification import notify_requester
-from aasrp.helper.srp_data import (
-    payout_amount_html,
-    request_code_html,
+from aasrp.helper.user import (
+    get_pending_requests_count_for_user,
+    get_ui_token_for_user,
+    get_user_settings,
 )
-from aasrp.helper.urls import reverse_absolute
-from aasrp.helper.user import get_pending_requests_count_for_user, get_user_settings
-from aasrp.models import RequestComment, SrpLink, SrpRequest
+from aasrp.models import RequestComment, Setting, SrpLink, SrpRequest
 from aasrp.providers.applogger import AppLogger
+from aasrp.providers.esi import esi
 
 # Initialize a logger with a custom tag for the AA SRP application
 logger = AppLogger(my_logger=get_extension_logger(__name__))
-
-
-@permission_required("aasrp.basic_access")
-def dashboard_srp_links_data(
-    request: WSGIRequest, show_all_links: bool = False
-) -> JsonResponse:
-    """
-    Handle an AJAX request to retrieve all active Ship Replacement Program (SRP) links.
-
-    This view generates a JSON response containing data about SRP links, including
-    their name, creator, fleet details, costs, status, and associated actions. If
-    `show_all_links` is set to `True`, all SRP links are included; otherwise, only
-    active links are returned.
-
-    :param request: The HTTP request object.
-    :type request: WSGIRequest
-    :param show_all_links: A flag indicating whether to include all SRP links or only active ones.
-    :type show_all_links: bool
-    :return: A JSON response containing SRP link data.
-    :rtype: JsonResponse
-    """
-
-    data = []
-
-    # Retrieve all SRP links with related data preloaded for efficiency
-    srp_links = SrpLink.objects.prefetch_related(
-        "fleet_commander",
-        "creator",
-        "creator__profile__main_character",
-        "srp_requests",
-    ).all()
-
-    # Filter to include only active SRP links if `show_all_links` is False
-    if not show_all_links:
-        srp_links = srp_links.filter(srp_status=SrpLink.Status.ACTIVE)
-
-    # Iterate through each SRP link and prepare its data for the response
-    for srp_link in srp_links:
-        # Generate a localized "Link" text and create an AAR link if available
-        l10n_link = _("Link")
-        aar_link = (
-            f'<a href="{srp_link.aar_link}" target="_blank">{l10n_link}</a>'
-            if srp_link.aar_link
-            else ""
-        )
-
-        # Prepare the SRP code with a copy-to-clipboard icon if the link is active
-        srp_code_html = srp_link.srp_code
-        if srp_link.srp_status == SrpLink.Status.ACTIVE:
-            srp_link_href = reverse_absolute(
-                viewname="aasrp:request_srp", args=[srp_link.srp_code]
-            )
-            title = _("Copy SRP link to clipboard")
-            copy_icon = copy_to_clipboard_icon(data=srp_link_href, title=title)
-            srp_code_html += f"<sup>{copy_icon}</sup>"
-
-        # Retrieve the fleet type name if available
-        fleet_type = srp_link.fleet_type.name if srp_link.fleet_type else ""
-
-        # Append the SRP link data to the response list
-        data.append(
-            {
-                "srp_name": srp_link.srp_name,
-                "creator": get_main_character_name_from_user(user=srp_link.creator),
-                "fleet_time": srp_link.fleet_time,
-                "fleet_type": fleet_type,
-                "fleet_doctrine": srp_link.fleet_doctrine,
-                "aar_link": aar_link,
-                "srp_code": {"display": srp_code_html, "sort": srp_link.srp_code},
-                "srp_costs": srp_link.total_cost,
-                "srp_status": srp_link.srp_status,
-                "pending_requests": srp_link.pending_requests_count,
-                "actions": dashboard_action_icons(request=request, srp_link=srp_link),
-            }
-        )
-
-    # Return the prepared data as a JSON response
-    return JsonResponse(data=data, safe=False)
-
-
-@permissions_required(("aasrp.manage_srp", "aasrp.manage_srp_requests"))
-def srp_link_view_requests_data(request: WSGIRequest, srp_code: str) -> JsonResponse:
-    """
-    Handle an AJAX request to retrieve data for all SRP (Ship Replacement Program) requests associated with a specific SRP link.
-
-    This view generates a JSON response containing details about SRP requests, including the requester, ship, payout, and status.
-    The data is formatted for use in a datatable or dashboard.
-
-    :param request: The HTTP request object containing metadata about the request.
-    :type request: WSGIRequest
-    :param srp_code: The unique code identifying the SRP link.
-    :type srp_code: str
-    :return: A JSON response containing the SRP request data.
-    :rtype: JsonResponse
-    """
-
-    data = []
-
-    # Retrieve all SRP requests associated with the given SRP code, prefetching related data for efficiency
-    srp_requests = SrpRequest.objects.filter(
-        srp_link__srp_code__iexact=srp_code
-    ).prefetch_related(
-        "srp_link",
-        "srp_link__creator",
-        "srp_link__creator__profile__main_character",
-        "character",
-        "ship",
-    )
-
-    logger.debug(f"Found {srp_requests.count()} SRP requests for SRP code: {srp_code}")
-
-    # Iterate through each SRP request and prepare its data for the response
-    for srp_request in srp_requests:
-        killboard_link = ""
-
-        # Generate a killboard link with the ship's render icon if available
-        if srp_request.killboard_link:
-            ship_render_icon_html = get_type_render_url_from_type_id(
-                evetype_id=srp_request.ship.pk,
-                evetype_name=srp_request.ship.name,
-                size=32,
-                as_html=True,
-            )
-
-            killboard_link = (
-                f'<a href="{srp_request.killboard_link}" target="_blank">'
-                f"{ship_render_icon_html}"
-                f"<span>{srp_request.ship.name}</span></a>"
-            )
-
-        # Append the SRP request data to the response list
-        data.append(
-            {
-                "request_time": srp_request.post_time,  # Time the request was posted
-                "requester": get_main_character_name_from_user(
-                    srp_request.creator
-                ),  # Requester's main character name
-                "character_html": {
-                    "display": get_formatted_character_name(
-                        character=srp_request.character,
-                        with_portrait=True,
-                        with_copy_icon=True,
-                    ),  # Formatted character name with portrait and copy icon
-                    "sort": srp_request.character.character_name,  # Character name for sorting
-                },
-                "character": srp_request.character.character_name,  # Character name
-                "request_code_html": {
-                    "display": request_code_html(
-                        request_code=srp_request.request_code
-                    ),  # HTML for request code
-                    "sort": srp_request.request_code,  # Request code for sorting
-                },
-                "request_code": srp_request.request_code,
-                "srp_code": srp_request.srp_link.srp_code,
-                "ship_html": {"display": killboard_link, "sort": srp_request.ship.name},
-                "ship": srp_request.ship.name,
-                "zkb_link": killboard_link,
-                "zbk_loss_amount": srp_request.loss_amount,
-                "payout_amount_html": {
-                    "display": payout_amount_html(
-                        payout_amount=srp_request.payout_amount
-                    ),  # Localized payout amount
-                    "sort": srp_request.payout_amount,  # Payout amount for sorting
-                },
-                "payout_amount": srp_request.payout_amount,  # Payout amount
-                "request_status_icon": get_srp_request_status_icon(
-                    request=request, srp_request=srp_request
-                ),  # Icon representing the request status
-                "actions": get_srp_request_action_icons(
-                    request=request,
-                    srp_link=srp_request.srp_link,
-                    srp_request=srp_request,
-                ),  # Available actions for the request
-                "request_status_translated": srp_request.get_request_status_display(),  # Translated request status
-                "request_status": srp_request.request_status,  # Request status
-            }
-        )
-
-    # Return the prepared data as a JSON response
-    return JsonResponse(data=data, safe=False)
 
 
 @permission_required("aasrp.basic_access")
@@ -797,4 +615,293 @@ def srp_requests_bulk_remove(request: WSGIRequest, srp_code: str) -> JsonRespons
     return JsonResponse(
         data={"success": False, "message": _("Invalid request method")},
         safe=False,
+    )
+
+
+def srp_request_open_character_info(  # pylint: disable=too-many-return-statements
+    request: WSGIRequest, srp_code: str, srp_request_code: str
+) -> JsonResponse:
+    """
+    Handle an AJAX request to open the information window of an SRP request's character
+    in the EVE client of the current user.
+
+    The window is opened via ESI, using the UI character the user selected in their settings.
+    This view always returns a JSON response and never redirects, so it can safely be
+    called in the background without reloading the page.
+
+    :param request: The HTTP request object.
+    :type request: WSGIRequest
+    :param srp_code: The unique code identifying the SRP link.
+    :type srp_code: str
+    :param srp_request_code: The unique code identifying the SRP request.
+    :type srp_request_code: str
+    :return: A JSON response indicating whether the operation was successful.
+    :rtype: JsonResponse
+    """
+
+    # Check permissions here instead of using a decorator, since the decorator
+    # would redirect to the login page instead of returning JSON
+    if not request.user.is_authenticated or not (
+        request.user.has_perm("aasrp.manage_srp")
+        or request.user.has_perm("aasrp.manage_srp_requests")
+    ):
+        return JsonResponse(
+            data={"success": False, "message": _("Permission denied")}, status=403
+        )
+
+    if request.method != "POST":
+        return JsonResponse(
+            data={"success": False, "message": _("Method not allowed")}, status=405
+        )
+
+    try:
+        srp_request = SrpRequest.objects.select_related("character").get(
+            request_code=srp_request_code, srp_link__srp_code=srp_code
+        )
+    except SrpRequest.DoesNotExist:
+        return JsonResponse(
+            data={"success": False, "message": _("No matching SRP request found")},
+            status=404,
+        )
+
+    if srp_request.character is None:
+        return JsonResponse(
+            data={
+                "success": False,
+                "message": _("This SRP request has no character assigned"),
+            }
+        )
+
+    ui_character = get_user_settings(user=request.user).ui_character
+
+    if ui_character is None:
+        return JsonResponse(
+            data={
+                "success": False,
+                "message": _(
+                    "No in-game UI character selected. Please select one in your settings."
+                ),
+            }
+        )
+
+    token = get_ui_token_for_user(user=request.user, character=ui_character)
+
+    if token is None:
+        return JsonResponse(
+            data={
+                "success": False,
+                "message": _(
+                    "No valid ESI token found for {character}. "
+                    "Please add the character again in your settings."
+                ).format(character=ui_character.character_name),
+            }
+        )
+
+    # Call the operation directly instead of using ESIHandler, since ESIHandler
+    # returns None for both success (empty response) and failure
+    try:
+        payment_receiver = Setting.objects.get_setting(Setting.Field.PAYOUT_RECEIVER)
+        target_id = (
+            srp_request.character.character_id
+            if payment_receiver == Setting.PayoutReceiver.LOSER
+            else srp_request.creator.profile.main_character.character_id
+        )
+
+        esi.client.User_Interface.PostUiOpenwindowInformation(
+            target_id=target_id, token=token
+        ).result(use_etag=False, use_cache=False, store_cache=False)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.error(
+            msg=(
+                f"Error opening information window for character "
+                f"{srp_request.character.character_id} via ESI: {exc}"
+            )
+        )
+
+        return JsonResponse(
+            data={
+                "success": False,
+                "message": _(
+                    "The information window could not be opened. "
+                    "Is {character} logged in to EVE?"
+                ).format(character=ui_character.character_name),
+            }
+        )
+
+    logger.info(
+        msg=(
+            f"{request.user} opened the information window for "
+            f"{srp_request.character.character_name} in game "
+            f"(SRP request {srp_request_code})"
+        )
+    )
+
+    return JsonResponse(
+        data={
+            "success": True,
+            "message": _("Information window for {character} opened in EVE").format(
+                character=(
+                    srp_request.character.character_name
+                    if payment_receiver == Setting.PayoutReceiver.LOSER
+                    else srp_request.creator.profile.main_character.character_name
+                )
+            ),
+        }
+    )
+
+
+@permissions_required(("aasrp.manage_srp", "aasrp.manage_srp_requests"))
+def srp_link_update_total_cost(request: WSGIRequest, srp_code: str) -> JsonResponse:
+    """
+    Handle an AJAX request to update the total cost of an SRP (Ship Replacement Program) link.
+
+    This view processes a POST request containing the new total cost value for an SRP link identified by its
+    unique SRP code. If the request is valid, the total cost is updated in the database.
+
+    :param request: The HTTP request object containing metadata and POST data.
+    :type request: WSGIRequest
+    :param srp_code: The unique code identifying the SRP link.
+    :type srp_code: str
+    :return: A JSON response indicating whether the operation was successful.
+    :rtype: JsonResponse
+    """
+
+    logger.debug("Received request to update total cost for SRP link: %s", srp_code)
+
+    if request.method == "POST":
+        # Parse the request body to retrieve the list of SRP request codes
+        request_body = json.loads(request.body)
+        total_cost = request_body.get("total_cost")
+
+        try:
+            srp_link = SrpLink.objects.get(srp_code=srp_code)
+            srp_link.total_cost = total_cost
+            srp_link.save()
+
+            return JsonResponse(
+                data={"success": True, "message": _("Total cost updated successfully")},
+                safe=False,
+            )
+        except SrpLink.DoesNotExist:
+            return JsonResponse(
+                data={"success": False, "message": _("SRP link not found")}, safe=False
+            )
+
+    # Return a failure response if the request method is not POST or an error occurs
+    return JsonResponse(
+        data={"success": False, "message": _("Invalid request method")}, safe=False
+    )
+
+
+@permission_required("aasrp.basic_access")
+def get_srp_links(request: WSGIRequest, status: str | None = None) -> JsonResponse:
+    """
+    Handle an AJAX request to retrieve a list of SRP (Ship Replacement Program) links.
+
+    This view processes a GET request and returns a JSON response containing the list of SRP links
+    available in the system. Each SRP link includes its unique code and name.
+
+    :param request: The HTTP request object.
+    :type request: WSGIRequest
+    :param status: The status of the SRP links to filter by.
+    :type status: str | None
+    :return: A JSON response containing the list of SRP links.
+    :rtype: JsonResponse
+    """
+
+    if request.method == "GET":
+        status_value = None
+
+        if status is not None:
+            normalized_status = status.strip()
+
+            try:
+                # Accept both enum names (e.g. "active") and enum values (e.g. "Active")
+                status_value = (
+                    SrpLink.Status[normalized_status.upper()].value
+                    if normalized_status.upper() in SrpLink.Status.names
+                    else SrpLink.Status(normalized_status).value
+                )
+            except (KeyError, ValueError):
+                return JsonResponse(
+                    data={"success": False, "message": _("Invalid SRP status")},
+                    status=400,
+                )
+
+        srp_links = (
+            SrpLink.objects.filter(srp_status=status_value)
+            if status_value is not None
+            else SrpLink.objects.filter(srp_status=SrpLink.Status.ACTIVE)
+        )
+        srp_links = srp_links.values(
+            "srp_code",
+            "srp_name",
+            creator_name=Coalesce(
+                F("creator__profile__main_character__character_name"),
+                F("creator__username"),
+                Value(get_sentinel_user().username),
+            ),
+        ).order_by("srp_name")
+
+        return JsonResponse(
+            data={"success": True, "srp_links": list(srp_links)}, safe=False
+        )
+
+    # Return a failure response if the request method is not GET
+    return JsonResponse(
+        data={"success": False, "message": _("Invalid request method")}, safe=False
+    )
+
+
+@permissions_required(("aasrp.manage_srp", "aasrp.manage_srp_requests"))
+def srp_request_change_srp_link(
+    request: WSGIRequest, srp_code: str, srp_request_code: str
+) -> JsonResponse:
+    """
+    Handle an AJAX request to change the SRP link of a specific SRP (Ship Replacement Program) request.
+
+    This view processes a POST request containing the new SRP link code for an SRP request identified by its
+    unique SRP code and request code. If the request is valid, the SRP link is updated in the database.
+
+    :param request: The HTTP request object containing metadata and POST data.
+    :type request: WSGIRequest
+    :param srp_code: The unique code identifying the current SRP link.
+    :type srp_code: str
+    :param srp_request_code: The unique code identifying the SRP request.
+    :type srp_request_code: str
+    :return: A JSON response indicating whether the operation was successful.
+    :rtype: JsonResponse
+    """
+
+    if request.method == "POST":
+        request_body = json.loads(request.body)
+        new_hash = request_body.get("newSrpLink")
+        new_srp_link = SrpLink.objects.get(srp_code=new_hash)
+
+        logger.debug(
+            "Received request to change SRP link for SRP request %s to %s",
+            srp_request_code,
+            new_hash,
+        )
+
+        try:
+            srp_request = SrpRequest.objects.get(
+                request_code=srp_request_code, srp_link__srp_code=srp_code
+            )
+            srp_request.srp_link = new_srp_link
+            srp_request.save()
+        except SrpRequest.DoesNotExist:
+            return JsonResponse(
+                data={"success": False, "message": _("SRP request not found")},
+                safe=False,
+            )
+
+        return JsonResponse(
+            data={"success": True, "message": _("SRP link changed successfully")},
+            safe=False,
+        )
+
+    # Return a failure response if the request method is not POST or an error occurs
+    return JsonResponse(
+        data={"success": False, "message": _("Invalid request method")}, safe=False
     )

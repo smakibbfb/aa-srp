@@ -1,4 +1,4 @@
-{% load humanize i18n %}
+{% load aasrp humanize i18n %}
 
 <div class="card card-default card-srp-request-overview mb-3">
     <div class="card-header">
@@ -28,21 +28,21 @@
                 </div>
 
                 <div class="card-srp-request-overview-cell">
-                    <dt>{% translate "Fleet commander" %}:</dt>
-                    <dd>{{ srp_link.fleet_commander }}</dd>
+                    <dt>{% translate "Fleet time" %}:</dt>
+                    <dd id="srp-fleet-time" data-fleet-time="{{ srp_link.fleet_time.isoformat }}"></dd>
                 </div>
 
                 <div class="card-srp-request-overview-cell">
-                    <dt>{% translate "Fleet time" %}:</dt>
-                    <dd>{{ srp_link.fleet_time|date:"Y-m-d H:i" }}</dd>
+                    <dt>{% translate "Doctrine" %}:</dt>
+                    <dd>{{ srp_link.fleet_doctrine }}</dd>
                 </div>
             </div>
 
             <!-- middle right card -->
             <div class="col-md-6 col-lg-3">
                 <div class="card-srp-request-overview-cell">
-                    <dt>{% translate "Doctrine" %}:</dt>
-                    <dd>{{ srp_link.fleet_doctrine }}</dd>
+                    <dt>{% translate "Creator" %}:</dt>
+                    <dd>{{ srp_link.creator|main_character_name }}</dd>
                 </div>
 
                 <div class="card-srp-request-overview-cell">
@@ -56,6 +56,43 @@
                         </sup>
                     </dd>
                 </div>
+
+                {% if srp_link.aar_link or srp_link.debrief_link %}
+                    <div class="card-srp-request-overview-cell">
+                        <dt>{% translate "Links" %}:</dt>
+                        <dd>
+                            {% if srp_link.aar_link %}
+                                <a
+                                    class="external-link"
+                                    href="{{ srp_link.aar_link }}"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-bs-tooltip="aa-srp"
+                                    title="{% translate "Public AAR/BR link (Opens in new tab)" %}"
+                                >
+                                    {% translate "Public AAR/BR" %}
+                                </a>
+                            {% endif %}
+
+                            {% if srp_link.aar_link and srp_link.debrief_link %}
+                                <br>
+                            {% endif %}
+
+                            {% if srp_link.debrief_link %}
+                                <a
+                                    class="external-link"
+                                    href="{{ srp_link.debrief_link }}"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-bs-tooltip="aa-srp"
+                                    title="{% translate "Internal debrief link (Opens in new tab)" %}"
+                                >
+                                    {% translate "Internal debrief" %}
+                                </a>
+                            {% endif %}
+                        </dd>
+                    </div>
+                {% endif %}
             </div>
 
             <!-- right card -->
@@ -63,6 +100,11 @@
                 <div class="card-srp-request-overview-cell">
                     <dt>{% translate "SRP cost" %}:</dt>
                     <dd id="srp-fleet-total-cost" data-total-srp-cost="{{ srp_link.total_cost }}"></dd>
+                </div>
+
+                <div class="card-srp-request-overview-cell">
+                    <dt>{% translate "Pending cost" %}:</dt>
+                    <dd id="srp-fleet-pending-cost" data-pending-srp-cost="{{ srp_link.pending_cost }}"></dd>
                 </div>
             </div>
         </div>

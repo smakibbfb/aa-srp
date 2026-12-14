@@ -61,9 +61,12 @@ def account_history(request, user_id=None):
             .select_related("character", "ship", "srp_link")
             .order_by("-post_time", "-pk")
         )
-        approved_total = requests.filter(
-            request_status=SrpRequest.Status.APPROVED
-        ).aggregate(total=Sum("payout_amount"))["total"] or 0
+        approved_total = (
+            requests.filter(request_status=SrpRequest.Status.APPROVED).aggregate(
+                total=Sum("payout_amount")
+            )["total"]
+            or 0
+        )
         context.update(
             account=account,
             characters=account.character_ownerships.select_related(

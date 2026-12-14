@@ -15,17 +15,26 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import get_random_string
 
+# Alliance Auth
+from allianceauth.authentication.models import User
+
 # AA SRP
 from aasrp.models import RequestComment, SrpLink, SrpRequest
 from aasrp.tests import BaseTestCase
 from aasrp.tests.utils import create_fake_user, random_id
 from aasrp.views.ajax import (
+    get_srp_links,
+    srp_link_update_total_cost,
     srp_request_approve,
+    srp_request_change_srp_link,
     srp_request_deny,
     srp_request_remove,
     srp_requests_bulk_approve,
     srp_requests_bulk_remove,
 )
+
+MODEL_SrpRequest = "aasrp.models.SrpRequest"
+MODEL_RequestComment = "aasrp.models.RequestComment"
 
 
 class BaseViewsTestCase(BaseTestCase):
@@ -85,66 +94,12 @@ class BaseViewsTestCase(BaseTestCase):
         cls.srp_request_pending.save()
 
 
-class TestDashboardSrpLinksData(BaseViewsTestCase):
-    """
-    Tests for the dashboard_srp_links_data view.
-    """
-
-    def test_returns_active_srp_links(self):
-        """
-        Test that the view returns only active SRP links.
-
-        :return:
-        :rtype:
-        """
-
-        self.client.force_login(self.user_wesley_crusher)
-
-        response = self.client.get(reverse("aasrp:ajax_dashboard_srp_links_data"))
-
-        self.assertEqual(len(response.json()), 1)
-        self.assertEqual(response.json()[0]["srp_name"], "Active SRP")
-
-    def test_returns_all_srp_links_when_show_all_is_true(self):
-        """
-        Test that the view returns all SRP links when show_all_links is True.
-
-        :return:
-        :rtype:
-        """
-
-        self.client.force_login(self.user_wesley_crusher)
-
-        url = reverse("aasrp:ajax_dashboard_srp_links_all_data")
-        response = self.client.get(url)
-
-        self.assertEqual(len(response.json()), 2)
-
-    def test_includes_copy_icon_for_active_links(self):
-        """
-        Test that the view includes a copy icon for active SRP links.
-
-        :return:
-        :rtype:
-        """
-
-        self.client.force_login(self.user_wesley_crusher)
-        url = reverse("aasrp:ajax_dashboard_srp_links_data")
-
-        response = self.client.get(url)
-
-        self.assertIn(
-            '<span class="copy-to-clipboard-icon">',
-            response.json()[0]["srp_code"]["display"],
-        )
-
-
 class TestSrpRequestsBulkRemove(BaseViewsTestCase):
     """
     Tests for the srp_requests_bulk_remove view.
     """
 
-    @patch("aasrp.models.SrpRequest.objects.filter")
+    @patch(MODEL_SrpRequest + ".objects.filter")
     def test_returns_success_when_valid_request_codes_provided(self, mock_filter):
         """
         Test that the view returns success when valid SRP request codes are provided.
@@ -176,7 +131,7 @@ class TestSrpRequestsBulkRemove(BaseViewsTestCase):
             },
         )
 
-    @patch("aasrp.models.SrpRequest.objects.filter")
+    @patch(MODEL_SrpRequest + ".objects.filter")
     def test_returns_error_when_no_matching_requests_found(self, mock_filter):
         """
         Test that the view returns an error when no matching SRP requests are found.
@@ -240,7 +195,7 @@ class TestSrpRequestRemove(BaseViewsTestCase):
     Tests for the srp_request_remove view.
     """
 
-    @patch("aasrp.models.SrpRequest.objects.get")
+    @patch(MODEL_SrpRequest + ".objects.get")
     def test_returns_success_when_request_is_removed(self, mock_get):
         """
         Test that the view returns success when the SRP request is removed.
@@ -266,7 +221,7 @@ class TestSrpRequestRemove(BaseViewsTestCase):
             },
         )
 
-    @patch("aasrp.models.SrpRequest.objects.get")
+    @patch(MODEL_SrpRequest + ".objects.get")
     def test_returns_error_when_request_does_not_exist(self, mock_get):
         mock_get.side_effect = SrpRequest.DoesNotExist
 
@@ -285,7 +240,7 @@ class TestSrpRequestDeny(BaseViewsTestCase):
     Tests for the srp_request_deny view.
     """
 
-    @patch("aasrp.models.SrpRequest.objects.get")
+    @patch(MODEL_SrpRequest + ".objects.get")
     @patch("aasrp.views.ajax.SrpRequestRejectForm")
     @patch("aasrp.views.ajax.get_user_settings")
     @patch("aasrp.views.ajax.notify_requester")
@@ -337,7 +292,58 @@ class TestSrpRequestDeny(BaseViewsTestCase):
         )
         mock_notify.assert_called_once()
 
-    @patch("aasrp.models.SrpRequest.objects.get")
+    @patch(MODEL_SrpRequest + ".objects.get")
+    @patch("aasrp.views.ajax.SrpRequestRejectForm")
+    @patch("aasrp.views.ajax.get_user_settings")
+    @patch("aasrp.views.ajax.notify_requester")
+    def test_does_not_notify_requester_when_notifications_are_disabled(
+        self, mock_notify, mock_get_user_settings, mock_form, mock_get
+    ):
+        """
+        Test that the view does not notify the requester when notifications are disabled.
+
+        :param mock_notify:
+        :type mock_notify:
+        :param mock_get_user_settings:
+        :type mock_get_user_settings:
+        :param mock_form:
+        :type mock_form:
+        :param mock_get:
+        :type mock_get:
+        :return:
+        :rtype:
+        """
+
+        srp_request = SrpRequest.objects.create(
+            srp_link=self.srp_link_active,
+            creator=self.user_jean_luc_picard,
+        )
+        mock_get.return_value = srp_request
+        mock_form.return_value.is_valid.return_value = True
+        mock_form.return_value.cleaned_data = {"comment": "Rejection reason"}
+        mock_get_user_settings.return_value.disable_notifications = True
+
+        request = MagicMock(
+            method="POST", body=json.dumps({"comment": "Rejection reason"})
+        )
+        request.user = self.user_jean_luc_picard
+
+        response = srp_request_deny(
+            request, srp_request.srp_link.srp_code, srp_request.request_code
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {
+                "success": True,
+                "message": "SRP request has been rejected",
+                "pending_requests": 1,
+            },
+        )
+        mock_notify.assert_not_called()
+
+    @patch(MODEL_SrpRequest + ".objects.get")
     def test_returns_error_when_request_does_not_exist(self, mock_get):
         """
         Test that the view returns an error when the SRP request does not exist.
@@ -361,7 +367,7 @@ class TestSrpRequestDeny(BaseViewsTestCase):
             {"success": False, "message": "No matching SRP request found"},
         )
 
-    @patch("aasrp.models.SrpRequest.objects.get")
+    @patch(MODEL_SrpRequest + ".objects.get")
     @patch("aasrp.views.ajax.SrpRequestRejectForm")
     def test_returns_error_when_form_data_is_invalid(self, mock_form, mock_get):
         """
@@ -387,7 +393,7 @@ class TestSrpRequestDeny(BaseViewsTestCase):
             {"success": False, "message": "Invalid form data"},
         )
 
-    @patch("aasrp.models.SrpRequest.objects.get")
+    @patch(MODEL_SrpRequest + ".objects.get")
     def test_returns_error_when_request_method_is_not_post(self, mock_get):
         """
         Test that the view returns an error when the request method is not POST.
@@ -416,9 +422,9 @@ class TestSrpRequestsBulkApprove(BaseViewsTestCase):
     Tests for the srp_requests_bulk_approve view.
     """
 
-    @patch("aasrp.models.SrpRequest.objects.filter")
-    @patch("aasrp.models.SrpRequest.objects.bulk_update")
-    @patch("aasrp.models.RequestComment.objects.bulk_create")
+    @patch(MODEL_SrpRequest + ".objects.filter")
+    @patch(MODEL_SrpRequest + ".objects.bulk_update")
+    @patch(MODEL_RequestComment + ".objects.bulk_create")
     @patch("aasrp.views.ajax.get_user_settings")
     @patch("aasrp.views.ajax.notify_requester")
     def test_returns_success_when_bulk_approval_is_successful(
@@ -481,7 +487,78 @@ class TestSrpRequestsBulkApprove(BaseViewsTestCase):
         mock_bulk_create.assert_called_once()
         mock_notify.assert_called()
 
-    @patch("aasrp.models.SrpRequest.objects.filter")
+    @patch(MODEL_SrpRequest + ".objects.filter")
+    @patch(MODEL_SrpRequest + ".objects.bulk_update")
+    @patch(MODEL_RequestComment + ".objects.bulk_create")
+    @patch("aasrp.views.ajax.get_user_settings")
+    @patch("aasrp.views.ajax.notify_requester")
+    def test_does_not_notify_requesters_with_notifications_disabled(
+        self,
+        mock_notify,
+        mock_get_user_settings,
+        mock_bulk_create,
+        mock_bulk_update,
+        mock_filter,
+    ):
+        """
+        Test that bulk approval skips notifications when requesters disabled notifications.
+
+        :param mock_notify:
+        :type mock_notify:
+        :param mock_get_user_settings:
+        :type mock_get_user_settings:
+        :param mock_bulk_create:
+        :type mock_bulk_create:
+        :param mock_bulk_update:
+        :type mock_bulk_update:
+        :param mock_filter:
+        :type mock_filter:
+        :return:
+        :rtype:
+        """
+
+        mock_request = MagicMock(
+            method="POST", body=json.dumps({"srp_request_codes": ["code1", "code2"]})
+        )
+        mock_request.user = self.user_jean_luc_picard
+        mock_get_user_settings.return_value.disable_notifications = True
+
+        srp_request_1 = SrpRequest.objects.create(
+            srp_link=self.srp_link_active,
+            creator=self.user_jean_luc_picard,
+            request_status=SrpRequest.Status.PENDING,
+            loss_amount=100,
+            ship=self.ship_test,
+        )
+        srp_request_2 = SrpRequest.objects.create(
+            srp_link=self.srp_link_active,
+            creator=self.user_wesley_crusher,
+            request_status=SrpRequest.Status.PENDING,
+            loss_amount=200,
+            ship=self.ship_test,
+        )
+        mock_queryset = MagicMock()
+        mock_queryset.__iter__.return_value = [srp_request_1, srp_request_2]
+        mock_queryset.count.return_value = 2
+        mock_queryset.exists.return_value = True
+        mock_filter.return_value = mock_queryset
+
+        response = srp_requests_bulk_approve(mock_request, "valid_srp_code")
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {
+                "success": True,
+                "message": "SRP requests have been approved",
+                "pending_requests": 2,
+            },
+        )
+        mock_bulk_update.assert_called_once()
+        mock_bulk_create.assert_called_once()
+        mock_notify.assert_not_called()
+
+    @patch(MODEL_SrpRequest + ".objects.filter")
     def test_returns_error_when_no_matching_requests_found(self, mock_filter):
         """
         Test that the view returns an error when no matching SRP requests are found.
@@ -523,7 +600,7 @@ class TestSrpRequestsBulkApprove(BaseViewsTestCase):
             {"success": False, "message": "Invalid request method"},
         )
 
-    @patch("aasrp.models.SrpRequest.objects.filter")
+    @patch(MODEL_SrpRequest + ".objects.filter")
     def test_returns_error_when_invalid_form_data_is_provided(self, mock_filter):
         mock_request = MagicMock(method="POST", body=json.dumps({}))
         mock_filter.return_value.exists.return_value = False
@@ -542,8 +619,8 @@ class TestSrpRequestApprove(BaseViewsTestCase):
     Tests for the srp_request_approve view.
     """
 
-    @patch("aasrp.models.SrpRequest.objects.get")
-    @patch("aasrp.models.RequestComment.objects.bulk_create")
+    @patch(MODEL_SrpRequest + ".objects.get")
+    @patch(MODEL_RequestComment + ".objects.bulk_create")
     @patch("aasrp.views.ajax.get_user_settings")
     @patch("aasrp.views.ajax.notify_requester")
     def test_returns_success_when_request_is_approved(
@@ -589,7 +666,119 @@ class TestSrpRequestApprove(BaseViewsTestCase):
         mock_bulk_create.assert_called_once()
         mock_notify.assert_called_once()
 
-    @patch("aasrp.models.SrpRequest.objects.get")
+    @patch(MODEL_SrpRequest + ".objects.get")
+    @patch(MODEL_RequestComment + ".objects.bulk_create")
+    @patch("aasrp.views.ajax.get_user_settings")
+    @patch("aasrp.views.ajax.notify_requester")
+    @patch("aasrp.views.ajax.SrpRequestAcceptForm")
+    def test_creates_only_status_change_comment_when_reviser_comment_is_empty(
+        self,
+        mock_form,
+        mock_notify,
+        mock_get_user_settings,
+        mock_bulk_create,
+        mock_get,
+    ):
+        """
+        Test that approving without a reviser comment creates only the status-change comment.
+
+        :param mock_form:
+        :type mock_form:
+        :param mock_notify:
+        :type mock_notify:
+        :param mock_get_user_settings:
+        :type mock_get_user_settings:
+        :param mock_bulk_create:
+        :type mock_bulk_create:
+        :param mock_get:
+        :type mock_get:
+        :return:
+        :rtype:
+        """
+
+        mock_request = MagicMock(method="POST", body=json.dumps({"comment": ""}))
+        mock_request.user = self.user_jean_luc_picard
+        mock_get_user_settings.return_value.disable_notifications = False
+
+        srp_request = SrpRequest.objects.create(
+            srp_link=self.srp_link_active,
+            creator=self.user_wesley_crusher,
+            request_status=SrpRequest.Status.PENDING,
+            loss_amount=100,
+            ship=self.ship_test,
+        )
+        mock_get.return_value = srp_request
+        mock_form.return_value.is_valid.return_value = True
+        mock_form.return_value.cleaned_data = {"comment": ""}
+
+        response = srp_request_approve(
+            mock_request, srp_request.srp_link.srp_code, srp_request.request_code
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(json.loads(response.content)["success"], True)
+        comments = mock_bulk_create.call_args.args[0]
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0].comment_type, RequestComment.Type.STATUS_CHANGE)
+        mock_notify.assert_called_once()
+
+    @patch(MODEL_SrpRequest + ".objects.get")
+    @patch(MODEL_RequestComment + ".objects.bulk_create")
+    @patch("aasrp.views.ajax.get_user_settings")
+    @patch("aasrp.views.ajax.notify_requester")
+    @patch("aasrp.views.ajax.SrpRequestAcceptForm")
+    def test_does_not_notify_requester_when_notifications_are_disabled(
+        self,
+        mock_form,
+        mock_notify,
+        mock_get_user_settings,
+        mock_bulk_create,
+        mock_get,
+    ):
+        """
+        Test that requester notification is skipped when requester disabled notifications.
+
+        :param mock_form:
+        :type mock_form:
+        :param mock_notify:
+        :type mock_notify:
+        :param mock_get_user_settings:
+        :type mock_get_user_settings:
+        :param mock_bulk_create:
+        :type mock_bulk_create:
+        :param mock_get:
+        :type mock_get:
+        :return:
+        :rtype:
+        """
+
+        mock_request = MagicMock(
+            method="POST", body=json.dumps({"comment": "Looks good"})
+        )
+        mock_request.user = self.user_jean_luc_picard
+        mock_get_user_settings.return_value.disable_notifications = True
+
+        srp_request = SrpRequest.objects.create(
+            srp_link=self.srp_link_active,
+            creator=self.user_wesley_crusher,
+            request_status=SrpRequest.Status.PENDING,
+            loss_amount=100,
+            ship=self.ship_test,
+        )
+        mock_get.return_value = srp_request
+        mock_form.return_value.is_valid.return_value = True
+        mock_form.return_value.cleaned_data = {"comment": "Looks good"}
+
+        response = srp_request_approve(
+            mock_request, srp_request.srp_link.srp_code, srp_request.request_code
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(json.loads(response.content)["success"], True)
+        mock_bulk_create.assert_called_once()
+        mock_notify.assert_not_called()
+
+    @patch(MODEL_SrpRequest + ".objects.get")
     def test_returns_error_when_request_does_not_exist(self, mock_get):
         """
         Test that the view returns an error when the SRP request does not exist.
@@ -613,7 +802,7 @@ class TestSrpRequestApprove(BaseViewsTestCase):
             {"success": False, "message": "No matching SRP request found"},
         )
 
-    @patch("aasrp.models.SrpRequest.objects.get")
+    @patch(MODEL_SrpRequest + ".objects.get")
     def test_returns_error_when_request_method_is_not_post(self, mock_get):
         """
         Test that the view returns an error when the request method is not POST.
@@ -636,6 +825,45 @@ class TestSrpRequestApprove(BaseViewsTestCase):
         self.assertEqual(
             json.loads(response.content),
             {"success": False, "message": "Invalid request method"},
+        )
+
+    @patch("aasrp.views.ajax.SrpRequestAcceptForm")
+    @patch(MODEL_SrpRequest + ".objects.get")
+    def test_returns_error_when_approval_form_data_is_invalid(
+        self, mock_get, mock_form
+    ):
+        """
+        Test that the view returns an error when the approval form data is invalid.
+
+        :param mock_get:
+        :type mock_get:
+        :param mock_form:
+        :type mock_form:
+        :return:
+        :rtype:
+        """
+
+        srp_request = SrpRequest.objects.create(
+            srp_link=self.srp_link_active,
+            creator=self.user_wesley_crusher,
+            request_status=SrpRequest.Status.PENDING,
+            loss_amount=100,
+            ship=self.ship_test,
+        )
+        mock_get.return_value = srp_request
+        mock_form.return_value.is_valid.return_value = False
+
+        mock_request = MagicMock(method="POST", body=json.dumps({"comment": ""}))
+        mock_request.user = self.user_jean_luc_picard
+
+        response = srp_request_approve(
+            mock_request, srp_request.srp_link.srp_code, srp_request.request_code
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": False, "message": "Invalid form data"},
         )
 
 
@@ -801,60 +1029,301 @@ class TestSrpRequestAdditionalInformation(BaseViewsTestCase):
         self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
 
 
-class TestSrpLinkViewRequestsData(BaseViewsTestCase):
+class TestSrpLinkUpdateTotalCost(BaseViewsTestCase):
     """
-    Tests for the srp_link_view_requests_data view.
+    Tests for the srp_link_update_total_cost view.
     """
 
-    def test_retrieves_requests_for_valid_srp_code(self):
+    def test_returns_success_and_updates_total_cost_for_existing_srp_link(self):
         """
-        Test that the view retrieves SRP requests for a valid SRP code.
+        Test that the view returns success and updates the total cost for an existing SRP link.
 
         :return:
-        :rtype:
         """
 
+        request = MagicMock(method="POST", body=json.dumps({"total_cost": 987654321}))
+
+        response = srp_link_update_total_cost(request, self.srp_link_active.srp_code)
+        self.srp_link_active.refresh_from_db()
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": True, "message": "Total cost updated successfully"},
+        )
+        self.assertEqual(self.srp_link_active.total_cost, 987654321)
+
+    def test_returns_success_and_allows_zero_total_cost(self):
+        """
+        Test that the view returns success and allows setting the total cost to zero.
+
+        :return:
+        """
+
+        self.srp_link_active.total_cost = 42
+        self.srp_link_active.save()
+
+        request = MagicMock(method="POST", body=json.dumps({"total_cost": 0}))
+
+        response = srp_link_update_total_cost(request, self.srp_link_active.srp_code)
+        self.srp_link_active.refresh_from_db()
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": True, "message": "Total cost updated successfully"},
+        )
+        self.assertEqual(self.srp_link_active.total_cost, 0)
+
+    def test_returns_error_when_srp_link_does_not_exist(self):
+        """
+        Test that the view returns an error when the SRP link does not exist.
+
+        :return:
+        """
+
+        request = MagicMock(method="POST", body=json.dumps({"total_cost": 500}))
+
+        response = srp_link_update_total_cost(request, "unknown_srp_code")
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": False, "message": "SRP link not found"},
+        )
+
+    def test_returns_error_for_non_post_requests(self):
+        """
+        Test that the view returns an error for non-POST requests.
+
+        :return:
+        """
+
+        request = MagicMock(method="GET")
+
+        response = srp_link_update_total_cost(request, self.srp_link_active.srp_code)
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": False, "message": "Invalid request method"},
+        )
+
+
+class TestGetSrpLinks(BaseViewsTestCase):
+    """
+    Tests for the get_srp_links view.
+    """
+
+    def test_returns_only_active_links_when_status_is_not_provided(self):
+        """
+        Test that the view returns only active SRP links when no status is provided.
+
+        :return:
+        """
+
+        self.client.force_login(self.user_jean_luc_picard)
+
+        response = self.client.get(reverse("aasrp:ajax_get_srp_links"))
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(len(payload["srp_links"]), 1)
+        self.assertEqual(
+            payload["srp_links"][0]["srp_code"], self.srp_link_active.srp_code
+        )
+
+    def test_returns_links_for_status_name_case_insensitively(self):
+        """
+        Test that the view returns SRP links for a given status name, case-insensitively.
+
+        :return:
+        """
+
+        self.client.force_login(self.user_jean_luc_picard)
+
+        response = self.client.get(reverse("aasrp:ajax_get_srp_links", args=["closed"]))
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(len(payload["srp_links"]), 1)
+        self.assertEqual(
+            payload["srp_links"][0]["srp_code"], self.srp_link_closed.srp_code
+        )
+
+    def test_returns_links_for_status_value(self):
+        self.client.force_login(self.user_jean_luc_picard)
+
+        response = self.client.get(reverse("aasrp:ajax_get_srp_links", args=["Closed"]))
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(len(payload["srp_links"]), 1)
+        self.assertEqual(
+            payload["srp_links"][0]["srp_code"], self.srp_link_closed.srp_code
+        )
+
+    def test_returns_400_for_invalid_status(self):
+        """
+        Test that the view returns a 400 status code for an invalid SRP status.
+
+        :return:
+        """
+
+        self.client.force_login(self.user_jean_luc_picard)
+
+        response = self.client.get(
+            reverse("aasrp:ajax_get_srp_links", args=["does-not-exist"])
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
+        self.assertEqual(
+            response.json(), {"success": False, "message": "Invalid SRP status"}
+        )
+
+    def test_uses_username_when_main_character_is_missing(self):
+        """
+        Test that the view uses the username when the main character is missing.
+
+        :return:
+        """
+        creator_without_main_character = User.objects.create(username="fallback-user")
         srp_link = SrpLink.objects.create(
-            srp_name="Test Fleet",
-            srp_code="SRP123",
+            srp_name="No Main Character",
+            srp_status=SrpLink.Status.ACTIVE,
+            creator=creator_without_main_character,
             fleet_time=timezone.now(),
-            fleet_doctrine="Test Doctrine",
-            fleet_commander=self.user_jean_luc_picard.profile.main_character,
-            creator=self.user_jean_luc_picard,
+            srp_code=get_random_string(length=16),
         )
-
-        ship = ItemType.objects.all().first()
-
-        SrpRequest.objects.create(
-            request_code="REQ123",
-            srp_link=srp_link,
-            character=self.user_wesley_crusher.profile.main_character,
-            ship=ship,
-            loss_amount=1000000,
-            payout_amount=500000,
-            killboard_link="https://zkillboard.com/kill/123456/",
-            creator=self.user_jean_luc_picard,
-            post_time=timezone.now(),
-        )
-
         self.client.force_login(self.user_jean_luc_picard)
-        response = self.client.get(
-            reverse("aasrp:ajax_srp_link_view_requests_data", args=["SRP123"])
+
+        response = self.client.get(reverse("aasrp:ajax_get_srp_links"))
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        payload = response.json()
+        result = next(
+            row for row in payload["srp_links"] if row["srp_code"] == srp_link.srp_code
         )
+        self.assertEqual(result["creator_name"], "fallback-user")
 
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(len(data), 1)
-        self.assertEqual(data[0]["request_code"], "REQ123")
+    def test_uses_sentinel_username_when_creator_is_missing(self):
+        """
+        Test that the view uses the sentinel username when the creator is missing.
 
-    @patch("aasrp.models.SrpRequest.objects.filter")
-    def test_returns_empty_list_for_invalid_srp_code(self, mock_filter):
-        mock_filter.return_value = SrpRequest.objects.none()
-
+        :return:
+        """
+        srp_link = SrpLink.objects.create(
+            srp_name="No Creator",
+            srp_status=SrpLink.Status.ACTIVE,
+            creator=None,
+            fleet_time=timezone.now(),
+            srp_code=get_random_string(length=16),
+        )
         self.client.force_login(self.user_jean_luc_picard)
-        response = self.client.get(
-            reverse("aasrp:ajax_srp_link_view_requests_data", args=["INVALID"])
+
+        response = self.client.get(reverse("aasrp:ajax_get_srp_links"))
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        payload = response.json()
+        result = next(
+            row for row in payload["srp_links"] if row["srp_code"] == srp_link.srp_code
+        )
+        self.assertEqual(result["creator_name"], "deleted")
+
+    def test_returns_error_when_request_method_is_not_get(self):
+        """
+        Test that the view returns an error when the request method is not GET.
+
+        :return:
+        """
+
+        request = MagicMock(method="POST")
+
+        response = get_srp_links(request)
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": False, "message": "Invalid request method"},
         )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), [])
+
+class TestSrpRequestChangeSrpLink(BaseViewsTestCase):
+    """
+    Tests for the srp_request_change_srp_link view.
+    """
+
+    def test_changes_srp_link_when_request_and_target_link_exist(self):
+        """
+        Test that the view changes the SRP link of a request when both the request and target link exist.
+
+        :return:
+        """
+
+        request = MagicMock(
+            method="POST",
+            body=json.dumps({"newSrpLink": self.srp_link_closed.srp_code}),
+        )
+
+        response = srp_request_change_srp_link(
+            request,
+            self.srp_link_active.srp_code,
+            self.srp_request_pending.request_code,
+        )
+
+        self.srp_request_pending.refresh_from_db()
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": True, "message": "SRP link changed successfully"},
+        )
+        self.assertEqual(self.srp_request_pending.srp_link_id, self.srp_link_closed.id)
+
+    def test_returns_error_when_request_method_is_not_post(self):
+        """
+        Test that the view returns an error when the request method is not POST.
+
+        :return:
+        """
+
+        request = MagicMock(method="GET")
+
+        response = srp_request_change_srp_link(
+            request,
+            self.srp_link_active.srp_code,
+            self.srp_request_pending.request_code,
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": False, "message": "Invalid request method"},
+        )
+
+    def test_returns_error_when_srp_request_does_not_exist(self):
+        """
+        Test that the view returns an error when the SRP request does not exist.
+
+        :return:
+        """
+
+        request = MagicMock(
+            method="POST",
+            body=json.dumps({"newSrpLink": self.srp_link_closed.srp_code}),
+        )
+
+        response = srp_request_change_srp_link(
+            request,
+            self.srp_link_active.srp_code,
+            "missing-request-code",
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            json.loads(response.content),
+            {"success": False, "message": "SRP request not found"},
+        )

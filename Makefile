@@ -13,7 +13,7 @@ ParsedConfigFiles := $(ConfigFile) $(wildcard $(ConfigFileOverride))
 
 # Extract all config values from $(ConfigFile) and export them as Makefile variables
 ifneq ($(wildcard $(ConfigFile)),)
-TMPFILE := $(shell mkdir -p $(dir $(ConfigFile)) && mktemp $(dir $(ConfigFile))/make_vars.XXXXXX)
+TMPFILE := $(shell mktemp "$${TMPDIR:-/tmp}/make_vars.XXXXXX")
 $(shell /usr/bin/env python3 .make/parse_config.py --mode=make $(ParsedConfigFiles) > $(TMPFILE))
 include $(TMPFILE)
 $(shell rm -f $(TMPFILE))
@@ -93,7 +93,14 @@ graph-models: check-python-venv check-myauth-path
 		-o $(GENERAL__APPNAME)-models.png
 
 # Prepare a new release
-# Update the graph of the models, translation files and the version in the package
+# Updates:
+#    - CHANGELOG.md with a new version section if it doesn't exist
+#    - __version__ in $(GENERAL__PACKAGE)/__init__.py
+#    - package.json version and rebuild node modules
+#    - Translation template
+#    - Versions in README.md
+#    - Requirements in README.md
+#    - Changelog in README.md
 .PHONY: prepare-release
 prepare-release: pot graph-models
 	@echo "Preparing a release…"
@@ -128,7 +135,11 @@ prepare-release: pot graph-models
 		echo "Updated version in $(TEXT_BOLD)README.md$(TEXT_BOLD_END)"; \
 		sed -i "/\"Project-Id-Version: /c\\\"Project-Id-Version: $(GENERAL__APPNAME_VERBOSE)\\\n\"" $(DJANGO__TRANSLATION_TEMPLATE); \
 		sed -i "/\"Report-Msgid-Bugs-To: /c\\\"Report-Msgid-Bugs-To: $(WEBLATE__BASE_URL)/projects/$(WEBLATE__PROJECT_SLUG)/$(WEBLATE__COMPONENT_SLUG)/\\\n\"" $(DJANGO__TRANSLATION_TEMPLATE); \
-	fi;
+	fi; \
+	# Update README.md requirements and changelog sections \
+	/usr/bin/env python3 .make/update_readme_requirements.py; \
+	/usr/bin/env python3 .make/update_readme_changelog.py; \
+	echo "Release preparation complete. Please review the changes and commit them."
 
 
 # Debug:

@@ -11,13 +11,16 @@ from django import forms
 from django.forms import ModelForm
 from django.utils.functional import Promise
 from django.utils.safestring import mark_safe
+from django.utils.text import format_lazy
 from django.utils.translation import gettext_lazy as _
 
 # Alliance Auth
 from allianceauth.services.hooks import get_extension_logger
 
 # AA SRP
+from aasrp.app_settings import killboard_settings
 from aasrp.constants import KILLBOARD_DATA
+from aasrp.helper.user import get_ui_characters_for_user
 from aasrp.models import (
     FleetType,
     RequestComment,
@@ -28,36 +31,10 @@ from aasrp.models import (
 )
 from aasrp.providers.applogger import AppLogger
 
-# Killboard URLs
-zkillboard_base_url: str = KILLBOARD_DATA["zKillboard"][  # pylint: disable=invalid-name
-    "base_url"
-]
-evetools_base_url: str = KILLBOARD_DATA["EveTools"][  # pylint: disable=invalid-name
-    "base_url"
-]
-eve_kill_base_url: str = KILLBOARD_DATA["EVE-KILL"][  # pylint: disable=invalid-name
-    "base_url"
-]
-
-# Killboard regex
-zkillboard_base_url_regex: str = KILLBOARD_DATA[  # pylint: disable=invalid-name
-    "zKillboard"
-]["base_url_regex"]
-zkillboard_killmail_url_regex: str = KILLBOARD_DATA[  # pylint: disable=invalid-name
-    "zKillboard"
-]["killmail_url_regex"]
-evetools_base_url_regex: str = KILLBOARD_DATA[  # pylint: disable=invalid-name
-    "EveTools"
-]["base_url_regex"]
-evetools_killmail_url_regex: str = KILLBOARD_DATA[  # pylint: disable=invalid-name
-    "EveTools"
-]["killmail_url_regex"]
-eve_kill_base_url_regex: str = KILLBOARD_DATA[  # pylint: disable=invalid-name
-    "EVE-KILL"
-]["base_url_regex"]
-eve_kill_killmail_url_regex: str = KILLBOARD_DATA[  # pylint: disable=invalid-name
-    "EVE-KILL"
-]["killmail_url_regex"]
+zkillboard = killboard_settings("zKillboard")
+zkillboard_post_esi = killboard_settings("zkillboard_post_esi")
+evetools = killboard_settings("EveTools")
+eve_kill = killboard_settings("EVE-KILL")
 
 # Initialize a logger with a custom tag for the AA-SRP module
 logger = AppLogger(my_logger=get_extension_logger(__name__))
@@ -137,13 +114,21 @@ class SrpLinkForm(ModelForm):
         """
 
         model = SrpLink
-        fields = ["srp_name", "fleet_time", "fleet_type", "fleet_doctrine", "aar_link"]
+        fields = [
+            "srp_name",
+            "fleet_time",
+            "fleet_type",
+            "fleet_doctrine",
+            "aar_link",
+            "debrief_link",
+        ]
         labels = {
             "srp_name": get_mandatory_form_label_text(text=_("Fleet name")),
             "fleet_time": get_mandatory_form_label_text(text=_("Fleet time")),
             "fleet_type": _("Fleet type (optional)"),
             "fleet_doctrine": get_mandatory_form_label_text(text=_("Doctrine")),
-            "aar_link": _("After action report link"),
+            "aar_link": _("Public AAR/BR link (optional)"),
+            "debrief_link": _("Internal debrief link (optional)"),
         }
         querysets = {
             "fleet_type": FleetType.objects.filter(is_enabled=True),
@@ -154,10 +139,15 @@ class SrpLinkForm(ModelForm):
                 attrs={"autocomplete": "off", "placeholder": _("Fleet time")}
             ),
             "fleet_type": forms.Select(attrs={"placeholder": _("Fleet type")}),
-            "fleet_doctrine": forms.TextInput(attrs={"placeholder": _("Doctrine")}),
-            "aar_link": forms.TextInput(
-                attrs={"placeholder": _("After action report link")}
+            "fleet_doctrine": forms.TextInput(
+                attrs={
+                    "placeholder": _("Doctrine"),
+                    "data-datalist": "aasrp-doctrine-list",
+                    "data-full-width": "true",
+                }
             ),
+            "aar_link": forms.URLInput(attrs={"placeholder": _("AAR/BR link")}),
+            "debrief_link": forms.URLInput(attrs={"placeholder": _("Debrief link")}),
         }
 
     def clean(self):
@@ -184,8 +174,15 @@ class SrpLinkUpdateForm(ModelForm):
         """
 
         model = SrpLink
-        fields = ["aar_link"]
-        labels = {"aar_link": _("After action report link")}
+        fields = ["aar_link", "debrief_link"]
+        labels = {
+            "aar_link": _("Public AAR/BR link (optional)"),
+            "debrief_link": _("Internal debrief link (optional)"),
+        }
+        widgets = {
+            "aar_link": forms.URLInput(attrs={"placeholder": _("AAR/BR link")}),
+            "debrief_link": forms.URLInput(attrs={"placeholder": _("Debrief link")}),
+        }
 
     def clean(self):
         """
@@ -213,12 +210,15 @@ class SrpRequestForm(ModelForm):
         model = SrpRequest
         fields = ["killboard_link", "additional_info"]
         help_texts = {
-            "killboard_link": _(
-                "Find your kill mail on {zkillboard_base_url}, {evetools_base_url} or {eve_kill_base_url} and paste the link here."
-            ).format(
-                zkillboard_base_url=zkillboard_base_url,
-                evetools_base_url=evetools_base_url,
-                eve_kill_base_url=eve_kill_base_url,
+            "killboard_link": format_lazy(
+                _(
+                    "Find your killmail on {zkillboard_base_url}, {evetools_base_url} or "
+                    "{eve_kill_base_url} and paste the link here, or paste the external "
+                    "link from your in-game kill report."
+                ),
+                zkillboard_base_url=zkillboard["base_url"],
+                evetools_base_url=evetools["base_url"],
+                eve_kill_base_url=eve_kill["base_url"],
             ),
             "additional_info": _(
                 "Please tell us about the circumstances of your untimely demise. "
@@ -228,9 +228,7 @@ class SrpRequestForm(ModelForm):
         }
         labels = {
             "killboard_link": get_mandatory_form_label_text(text=_("Killboard link")),
-            "additional_info": get_mandatory_form_label_text(
-                text=_("Additional information")
-            ),
+            "additional_info": _("Additional information"),
         }
         widgets = {
             "killboard_link": forms.URLInput(
@@ -286,14 +284,16 @@ class SrpRequestForm(ModelForm):
 
         # Define regex patterns for accepted kill boards and killmails
         killboard_patterns = [
-            zkillboard_base_url_regex,
-            evetools_base_url_regex,
-            eve_kill_base_url_regex,
+            zkillboard["base_url_regex"],
+            zkillboard_post_esi["base_url_regex"],
+            evetools["base_url_regex"],
+            eve_kill["base_url_regex"],
         ]
         killmail_patterns = [
-            zkillboard_killmail_url_regex,
-            evetools_killmail_url_regex,
-            eve_kill_killmail_url_regex,
+            zkillboard["killmail_url_regex"],
+            zkillboard_post_esi["killmail_url_regex"],
+            evetools["killmail_url_regex"],
+            eve_kill["killmail_url_regex"],
         ]
 
         # Check if it's a link from one of the accepted kill boards
@@ -304,11 +304,13 @@ class SrpRequestForm(ModelForm):
 
             raise forms.ValidationError(
                 message=_(
-                    "Invalid link. Please use {zkillboard_base_url}, {evetools_base_url} or {eve_kill_base_url}"
+                    "Invalid link. Please use {zkillboard_base_url}, "
+                    "{evetools_base_url} or {eve_kill_base_url}, or the external link "
+                    "from your in-game kill report."
                 ).format(
-                    zkillboard_base_url=zkillboard_base_url,
-                    evetools_base_url=evetools_base_url,
-                    eve_kill_base_url=eve_kill_base_url,
+                    zkillboard_base_url=zkillboard["base_url"],
+                    evetools_base_url=evetools["base_url"],
+                    eve_kill_base_url=eve_kill["base_url"],
                 )
             )
 
@@ -319,27 +321,27 @@ class SrpRequestForm(ModelForm):
             )
 
             raise forms.ValidationError(
-                message=_("Invalid link. Please post a link to a kill mail.")
+                message=_("Invalid link. Please post a link to a killmail.")
             )
 
-        # Check if there is already an SRP request for this kill mail
+        # Check if there is already an SRP request for this killmail
         try:
-            killmail_id = SrpRequest.objects.get_kill_id(killboard_link=killboard_link)
+            killmail_id = SrpRequest.objects.get_killmail_id(
+                killmail_link=killboard_link
+            )
         except ValueError as e:
             raise forms.ValidationError(str(e))
 
         logger.debug(f"Extracted killmail ID: {killmail_id}")
 
-        if SrpRequest.objects.filter(
-            killboard_link__icontains=f"/kill/{killmail_id}"
-        ).exists():
+        if SrpRequest.objects.filter(killmail_id=killmail_id).exists():
             logger.debug(
                 f"SRP request already exists for killmail ID {killmail_id} and link {killboard_link}"
             )
 
             raise forms.ValidationError(
                 message=_(
-                    "There is already an SRP request for this kill mail. "
+                    "There is already an SRP request for this killmail. "
                     "Please check if you got the right one."
                 )
             )
@@ -505,13 +507,37 @@ class UserSettingsForm(ModelForm):
         """
 
         model = UserSetting
-        fields = ["disable_notifications"]
+        fields = ["disable_notifications", "ui_character"]
         labels = {
             "disable_notifications": _(
                 "Disable notifications. "
                 "(Auth and Discord, if a relevant module is installed)"
             ),
         }
+
+    def __init__(self, *args, user=None, **kwargs):
+        """
+        Initialize the form.
+
+        The UI character field is only shown to SRP managers, and only lists
+        characters of the user that have a token with the required ESI scope.
+
+        :param user: The user whose settings are edited.
+        :type user: User | None
+        """
+
+        super().__init__(*args, **kwargs)
+
+        if user is None or not (
+            user.has_perm("aasrp.manage_srp")
+            or user.has_perm("aasrp.manage_srp_requests")
+        ):
+            del self.fields["ui_character"]
+
+            return
+
+        self.fields["ui_character"].queryset = get_ui_characters_for_user(user=user)
+        self.fields["ui_character"].empty_label = _("None")
 
 
 class SettingAdminForm(forms.ModelForm):

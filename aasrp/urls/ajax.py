@@ -10,29 +10,44 @@ Each URL pattern is associated with a specific view function that processes the 
 from django.urls import path
 
 # AA SRP
-from aasrp.views import ajax, datatables
+from aasrp.views import ajax
+from aasrp.views.datatables import dashboard, view_own_requests, view_requests
 
 urls = [
     path(
-        "active-srp-links-data/",
-        ajax.dashboard_srp_links_data,
+        "srp-link-data/active/",
+        dashboard.DashboardSrpLinksView.as_view(),
         name="ajax_dashboard_srp_links_data",
     ),
     path(
-        "active-srp-links-data/all/",
-        ajax.dashboard_srp_links_data,
-        {"show_all_links": True},
+        "srp-link-data/all/",
+        dashboard.DashboardSrpLinksView.as_view(show_all_links=True),
         name="ajax_dashboard_srp_links_all_data",
     ),
     path(
+        "get-srp-links/",
+        ajax.get_srp_links,
+        name="ajax_get_srp_links",
+    ),
+    path(
+        "get-srp-links/<str:status>/",
+        ajax.get_srp_links,
+        name="ajax_get_srp_links",
+    ),
+    path(
         "user-srp-requests-data/",
-        datatables.OwnSrpRequestsView.as_view(),
+        view_own_requests.OwnSrpRequestsView.as_view(),
         name="ajax_own_srp_requests_data",
     ),
     path(
         "srp-link/<str:srp_code>/view-srp-requests-data/",
-        ajax.srp_link_view_requests_data,
+        view_requests.SrpRequestsView.as_view(),
         name="ajax_srp_link_view_requests_data",
+    ),
+    path(
+        "srp-link/<str:srp_code>/update-total-cost/",
+        ajax.srp_link_update_total_cost,
+        name="ajax_srp_link_update_total_cost",
     ),
     path(
         "srp-link/<str:srp_code>/srp-request/<str:srp_request_code>/view-additional-information-data/",
@@ -60,9 +75,19 @@ urls = [
         name="ajax_srp_request_deny",
     ),
     path(
+        "srp-link/<str:srp_code>/srp-request/<str:srp_request_code>/open-character-info/",
+        ajax.srp_request_open_character_info,
+        name="ajax_srp_request_open_character_info",
+    ),
+    path(
         "srp-link/<str:srp_code>/srp-request/<str:srp_request_code>/remove/",
         ajax.srp_request_remove,
         name="ajax_srp_request_remove",
+    ),
+    path(
+        "srp-link/<str:srp_code>/srp-request/<str:srp_request_code>/change-srp-link/",
+        ajax.srp_request_change_srp_link,
+        name="ajax_srp_request_change_srp_link",
     ),
     path(
         "srp-link/<str:srp_code>/srp-request/remove/bulk/",

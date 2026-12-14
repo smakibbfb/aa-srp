@@ -24,6 +24,11 @@ class TestAccountHistory(BaseTestCase):
             910002, "Report Main", permissions=["aasrp.basic_access"]
         )
         self.other = create_fake_user(910003, "Report Alt")
+        for user in (self.staff, self.member, self.other):
+            CharacterOwnership.objects.get_or_create(
+                character=user.profile.main_character,
+                defaults={"user": user, "owner_hash": f"report-owner-{user.pk}"},
+            )
         self.alt = self.other.profile.main_character
         self.other.profile.main_character = None
         self.other.profile.save()
@@ -105,9 +110,7 @@ class TestAccountHistory(BaseTestCase):
                 payout_amount=150_000_000,
             )
         self.client.force_login(self.staff)
-        search = self.client.get(
-            reverse("aasrp:account_search"), {"q": "Report Main"}
-        )
+        search = self.client.get(reverse("aasrp:account_search"), {"q": "Report Main"})
         expected = 51 * 150_000_000 + 300
         self.assertEqual(search.context["accounts"][0]["total"], expected)
         for page in [1, 2]:

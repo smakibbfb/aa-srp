@@ -18,22 +18,14 @@ from django.utils.translation import gettext_lazy as _
 # Alliance Auth
 from allianceauth.authentication.models import User
 from allianceauth.eveonline.models import EveCharacter
-from allianceauth.framework.api.user import get_main_character_name_from_user
+from allianceauth.framework.api.user import (
+    get_main_character_name_from_user,
+    get_sentinel_user,
+)
+from allianceauth.groupmanagement.models import Group
 
 # AA SRP
 from aasrp.managers import SettingManager, SrpRequestManager
-
-
-def get_sentinel_user():
-    """
-    Retrieve or create a sentinel user with the username "deleted".
-    This user is used as a fallback for ForeignKey fields when the original user is deleted.
-
-    :return: The sentinel user instance.
-    :rtype: User
-    """
-
-    return User.objects.get_or_create(username="deleted")[0]
 
 
 class AaSrp(models.Model):
@@ -123,19 +115,9 @@ class SrpLink(models.Model):
         verbose_name=_("SRP status"),
     )
     srp_code = models.CharField(max_length=16, default="", verbose_name=_("SRP code"))
-    fleet_commander = models.ForeignKey(
-        to=EveCharacter,
-        related_name="+",
-        null=True,
-        blank=True,
-        default=None,
-        on_delete=models.SET_NULL,
-        verbose_name=_("Fleet commander"),
-    )
     fleet_doctrine = models.CharField(
         max_length=254, default="", verbose_name=_("Doctrine")
     )
-
     fleet_type = models.ForeignKey(
         to=FleetType,
         related_name="+",
@@ -146,12 +128,25 @@ class SrpLink(models.Model):
         help_text=_("The SRP link fleet type, if it's set"),
         verbose_name=_("Fleet type"),
     )
-
     fleet_time = models.DateTimeField(verbose_name=_("Fleet time"))
-    aar_link = models.CharField(
-        max_length=254, blank=True, default="", verbose_name=_("AAR link")
+    aar_link = models.URLField(
+        max_length=254,
+        blank=True,
+        default="",
+        verbose_name=_("AAR/BR link"),
+        help_text=_(
+            "Link to the public After Action Report or Battle Report. (Anyone with access to the app can see this link)"
+        ),
     )
-
+    debrief_link = models.URLField(
+        max_length=254,
+        blank=True,
+        default="",
+        verbose_name=_("Fleet debrief link"),
+        help_text=_(
+            "Link to the internal fleet debrief, if applicable. (Only the SRP team can see this link)"
+        ),
+    )
     creator = models.ForeignKey(
         to=User,
         related_name="+",
@@ -161,6 +156,13 @@ class SrpLink(models.Model):
         on_delete=models.SET(value=get_sentinel_user),
         help_text=_("Who created the SRP link?"),
         verbose_name=_("Creator"),
+    )
+    total_cost = models.PositiveBigIntegerField(
+        default=0,
+        help_text=_(
+            "The total payout amount for approved SRP requests linked to this SRP link"
+        ),
+        verbose_name=_("Total cost"),
     )
 
     class Meta:  # pylint: disable=too-few-public-methods
@@ -198,20 +200,6 @@ class SrpLink(models.Model):
 
         # Call the original save method to ensure the SRP link is saved to the database
         super().save(*args, **kwargs)
-
-    @property
-    def total_cost(self) -> int:
-        """
-        Calculate the total payout amount for approved SRP requests linked to this SRP link.
-
-        :return: The total payout amount.
-        :rtype: int
-        """
-
-        return sum(
-            int(r.payout_amount)
-            for r in self.srp_requests.filter(request_status=SrpRequest.Status.APPROVED)
-        )
 
     def _count_requests_by_status(self, status: str) -> int:
         """
@@ -280,6 +268,89 @@ class SrpLink(models.Model):
 
         return self.srp_requests.all()
 
+    @property
+    def pending_cost(self) -> int:
+        """
+        Calculate the total payout amount for all pending SRP requests linked to this SRP link.
+
+        :return: The total payout amount for pending requests.
+        :rtype: int
+        """
+
+        return (
+            self.srp_requests.filter(
+                request_status=SrpRequest.Status.PENDING
+            ).aggregate(total=models.aggregates.Sum("payout_amount"))["total"]
+            or 0
+        )
+
+    @staticmethod
+    def total_srp_cost() -> int:
+        """
+        Calculate the total payout amount for all approved SRP requests across all SRP links.
+
+        :return: The total payout amount.
+        :rtype: int
+        """
+
+        return (
+            SrpLink.objects.aggregate(total=models.aggregates.Sum("total_cost"))[
+                "total"
+            ]
+            or 0
+        )
+
+    @staticmethod
+    def pending_srp_cost() -> int:
+        """
+        Calculate the total payout amount for all pending SRP requests across all SRP links.
+
+        :return: The total payout amount for pending requests.
+        :rtype: int
+        """
+
+        return (
+            SrpRequest.objects.filter(
+                request_status=SrpRequest.Status.PENDING
+            ).aggregate(total=models.aggregates.Sum("payout_amount"))["total"]
+            or 0
+        )
+
+
+class BonusGroup(models.Model):
+    """
+    Bonus Group model
+    """
+
+    group = models.OneToOneField(
+        to=Group,
+        on_delete=models.CASCADE,
+        related_name="aasrp_bonus_group",
+        verbose_name=_("Group"),
+    )
+    bonus_percentage = models.FloatField(
+        default=0.0, verbose_name=_("Bonus percentage")
+    )
+
+    class Meta:  # pylint: disable=too-few-public-methods
+        """
+        Meta options for the BonusGroup model.
+        """
+
+        default_permissions = ()
+        verbose_name = _("Bonus group")
+        verbose_name_plural = _("Bonus groups")
+
+    def __str__(self) -> str:
+        """
+        Return the string representation of the BonusGroup instance.
+
+        :return: The name of the bonus group.
+        :rtype: str
+        """
+
+        return str(self.group)
+
 
 class SrpRequest(models.Model):
     """
@@ -325,8 +396,15 @@ class SrpRequest(models.Model):
         on_delete=models.SET_NULL,
         verbose_name=_("Ship"),
     )
-    killboard_link = models.CharField(
+    killboard_link = models.URLField(
         max_length=254, default="", verbose_name=_("Killboard link")
+    )
+    killmail_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        unique=True,
+        verbose_name=_("Killmail ID"),
     )
     additional_info = models.TextField(
         blank=True, default="", verbose_name=_("Additional information")
@@ -337,19 +415,31 @@ class SrpRequest(models.Model):
         default=Status.PENDING,
         verbose_name=_("Request status"),
     )
-    payout_amount = models.BigIntegerField(default=0, verbose_name=_("Payout amount"))
+    payout_amount = models.PositiveBigIntegerField(
+        default=0, verbose_name=_("Payout amount")
+    )
     srp_link = models.ForeignKey(
         to=SrpLink,
         related_name="srp_requests",
         on_delete=models.CASCADE,
         verbose_name=_("SRP link"),
     )
-    loss_amount = models.BigIntegerField(default=0, verbose_name=_("Loss amount"))
+    loss_amount = models.PositiveBigIntegerField(
+        default=0, verbose_name=_("Loss amount")
+    )
     post_time = models.DateTimeField(
         default=timezone.now, verbose_name=_("Request time")
     )
     reject_info = models.TextField(
         blank=True, default="", verbose_name=_("Reject reason")
+    )
+    bonus_srp = models.FloatField(
+        default=0.0,
+        verbose_name=_("Bonus SRP percentage"),
+        help_text=_(
+            "The bonus SRP percentage applied to this request, if any. "
+            "This is determined by the requestor's main character's group membership."
+        ),
     )
 
     objects: ClassVar[SrpRequestManager] = SrpRequestManager()
@@ -387,22 +477,48 @@ class SrpRequest(models.Model):
             )
         )
 
-    def save(self, *args, **kwargs) -> None:
+    def save(
+        self,
+        *args,
+        force_insert=False,
+        force_update=False,
+        using=None,
+        update_fields=None,
+    ) -> None:
         """
         Override the save method to add custom behavior when saving an SRP request.
 
-        :param args: Positional arguments for the save method.
-        :type args: tuple
-        :param kwargs: Keyword arguments for the save method.
-        :type kwargs: dict
+        :param args:
+        :param force_insert:
+        :param force_update:
+        :param using:
+        :param update_fields:
+        :return:
         """
 
         if self.request_code == "":
             # Generate a unique request code if it is not already set
             self.request_code = get_random_string(length=16)
 
+        # Get the bonus group for the requestor's main character (When more than one bonus group is eligible, the highest bonus percentage will be used)
+        if self._state.adding and self.creator is not None and self.bonus_srp == 0.0:
+            bonus_groups = BonusGroup.objects.filter(
+                group__in=self.creator.groups.all()
+            ).order_by("-bonus_percentage")
+
+            if bonus_groups.exists():
+                applicable_bonus_group = bonus_groups.first()
+
+                self.bonus_srp = applicable_bonus_group.bonus_percentage
+
         # Call the original save method to ensure the SRP request is saved to the database
-        super().save(*args, **kwargs)
+        super().save(
+            *args,
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )
 
     @staticmethod
     def pending_requests_count_for_user(user: User) -> int | None:
@@ -545,6 +661,20 @@ class UserSetting(models.Model):
         default=False, verbose_name=_("Disable notifications")
     )
 
+    ui_character = models.ForeignKey(
+        to=EveCharacter,
+        related_name="+",
+        null=True,
+        blank=True,
+        default=None,
+        on_delete=models.SET_NULL,
+        verbose_name=_("In-game UI character"),
+        help_text=_(
+            "Character used to open information windows in your EVE client "
+            "from the SRP requests view"
+        ),
+    )
+
     class Meta:  # pylint: disable=too-few-public-methods
         """
         Meta options for the UserSetting model.
@@ -568,8 +698,25 @@ class Setting(SingletonModel):
         SRP_TEAM_DISCORD_CHANNEL_ID = "srp_team_discord_channel_id", _(
             "SRP team Discord channel ID"
         )
-
         LOSS_VALUE_SOURCE = "loss_value_source", _("Loss value source")
+        PAYOUT_RECEIVER = "payout_receiver", _("Payout receiver")
+        PAYOUT_EDITABLE_MODE = "payout_editable_mode", _("Payout editable mode")
+
+    class PayoutEditableMode(models.TextChoices):
+        """
+        Choices for Setting.PayoutEditableMode
+        """
+
+        POPUP = "popup", _("Popup")
+        INLINE = "inline", _("Inline")
+
+    class PayoutReceiver(models.TextChoices):
+        """
+        Choices for Setting.PayoutReceiver
+        """
+
+        REQUESTOR = "requestor", _("Requestor's main character")
+        LOSER = "loser", _("The character that lost the ship")
 
     class LossValueSource(models.TextChoices):
         """
@@ -597,6 +744,29 @@ class Setting(SingletonModel):
         ),
         max_length=11,
         verbose_name=Field.LOSS_VALUE_SOURCE.label,  # pylint: disable=no-member
+    )
+    payout_receiver = models.CharField(
+        choices=PayoutReceiver.choices,
+        default=PayoutReceiver.REQUESTOR,
+        help_text=_(
+            "Who should receive the payout for an approved SRP request? "
+            "The requestor's main character or the character that lost the ship. "
+            "(Default: Requestor's main character)"
+        ),
+        max_length=9,
+        verbose_name=Field.PAYOUT_RECEIVER.label,  # pylint: disable=no-member
+    )
+    payout_editable_mode = models.CharField(
+        choices=PayoutEditableMode.choices,
+        default=PayoutEditableMode.POPUP,
+        help_text=_(
+            "How should the payout amount be edited? "
+            "Popup will open a popup window to edit the payout amount. "
+            "Inline will allow editing the payout amount directly in the table. "
+            "(Default: Popup)"
+        ),
+        max_length=6,
+        verbose_name=Field.PAYOUT_EDITABLE_MODE.label,  # pylint: disable=no-member
     )
 
     objects: ClassVar[SettingManager] = SettingManager()

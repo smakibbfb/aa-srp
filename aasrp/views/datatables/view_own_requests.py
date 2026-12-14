@@ -26,7 +26,10 @@ class OwnSrpRequestsView(PermissionRequiredMixin, DataTablesView):
     permission_required = "aasrp.basic_access"
     model = SrpRequest
     visible_columns = [
-        ("post_time", "{{ row.post_time.isoformat }}"),
+        (
+            "post_time",
+            "aasrp/partials/datatables/view-own-requests/column-request-time.html",
+        ),
         (
             "character__character_name",
             "aasrp/partials/datatables/view-own-requests/column-character.html",
@@ -36,9 +39,18 @@ class OwnSrpRequestsView(PermissionRequiredMixin, DataTablesView):
             "aasrp/partials/datatables/view-own-requests/column-request-details.html",
         ),
         ("ship__name", "aasrp/partials/datatables/view-own-requests/column-ship.html"),
-        ("loss_amount", "{{ row.loss_amount }}"),
-        ("payout_amount", "{{ row.payout_amount }}"),
-        ("", "aasrp/partials/datatables/view-own-requests/column-status.html"),
+        (
+            "loss_amount",
+            "aasrp/partials/datatables/view-own-requests/column-isk-lost.html",
+        ),
+        (
+            "payout_amount",
+            "aasrp/partials/datatables/view-own-requests/column-srp-payout.html",
+        ),
+        (
+            "",
+            "aasrp/partials/datatables/view-own-requests/column-request-status-icon.html",
+        ),
     ]
     invisible_columns = [
         ("srp_link__srp_code", "{{ row.srp_link.srp_code }}"),
@@ -77,11 +89,11 @@ class OwnSrpRequestsView(PermissionRequiredMixin, DataTablesView):
         )
 
         # Custom filters
-        get_params = request.GET.dict()
+        post_params = request.POST.dict()
 
-        filter_request_status = get_params.get("dropdown_filter[request_status]", None)
-        filter_character = get_params.get("dropdown_filter[character]", None)
-        filter_ship = get_params.get("dropdown_filter[ship]", None)
+        filter_request_status = post_params.get("dropdown_filter[request_status]", None)
+        filter_character = post_params.get("dropdown_filter[character]", None)
+        filter_ship = post_params.get("dropdown_filter[ship]", None)
 
         if filter_request_status:
             qs = qs.filter(request_status=filter_request_status)

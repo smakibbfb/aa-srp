@@ -48,6 +48,232 @@ Section Order:
 
 <!-- Your changes go here -->
 
+## [5.14.2] - 2026-12-09
+
+### Fixed
+
+- Bonus group percentage being recalculated when accepting/rejecting SRP requests,
+  which could lead to wrong bonus percentage being displayed after such an action
+
+## [5.14.1] - 2026-12-09
+
+### Changed
+
+- Switched server-side DataTables to POST to prevent URLs from potentially getting
+  too long for GET requests, which could lead to HTTP 414 errors when filtering
+
+## [5.14.0] - 2026-12-07
+
+### Removed
+
+- Support for Python 3.11
+
+## [5.13.0] - 2026-11-29
+
+### Added
+
+- Internal debrief link (optional) to SRP links, which can be used to link to a
+  debrief discussion for the fleet, so that the SRP team can get more information
+  (e.g., potential fitting changes) that might be relevant for their decision on
+  whether to approve or deny the SRP request
+- Access to SRP link edit for FCs; FCs can now edit their own SRP links, but not those
+  of other FCs, to update the links to the AAR/BR and internal debrief
+
+## [5.12.0] - 2026-11-26
+
+### Added
+
+- Templates for all visible columns in our server-side DataTables
+- Bonus SRP group support, which allows to set a bonus payout percentage for certain
+  groups
+
+### Changed
+
+- Bump `django-eveonline-sde` dependency to >=2.0.0
+
+## [5.11.1] - 2026-11-18
+
+### Fixed
+
+- `fittings` was wrongly treated as mandatory module, it's optional again now (#614)
+
+## [5.11.0] - 2026-11-18
+
+### Added
+
+- Doctrines as autosuggest in the "Create SRP Link" form, when the `fittings` app is
+  installed and doctrines are configured
+- Change the SRP link for an existing SRP request in the SRP link view, in case the
+  wrong link was selected when creating the request (#451)
+
+### Changed
+
+- Use the `get_sentinel_user` function from the Alliance Auth API, instead of
+  reinventing the wheel with our own
+- The "Requests" column in the dashboard tables is now orderable, so that you can sort
+  the SRP links by the number of pending requests
+
+### Fixed
+
+- `format_lazy` for translations to apply properly in the SRP request form
+
+## [5.10.0] - 2026-11-15
+
+### Added
+
+- ESI killmail link support for killmails that are not yet on zKillboard, meaning,
+  pilots can now also post the "external link" from their in-game kill reports to
+  request SRP for their losses, instead of having to wait for zKillboard to process the
+  killmail first \
+  ![Copy External Kill Link](docs/images/changelog/copy-external-kill-link.png "Copy External Kill Link")
+
+### Fixed
+
+- Killmail ID should be read-only in admin
+
+### Changed
+
+- The error message when the killmail is not found in zKillboard's API response has
+  been changed to let the user know to try again in an hour or two
+
+### Removed
+
+- Mandatory field marker from the "Additional Information" field in the SRP request
+  form, as it is optional and not mandatory
+
+## [5.9.0] - 2026-11-11
+
+### Added
+
+- Clarification in the "SRP requests" view on the "Additional Information" column
+  that only an excerpt of the additional information is shown, and that the full text
+  can be seen in the request detail modal
+
+### Fixed
+
+- Bootstrap tooltips in "View SRP requests" table restored
+
+### Changed
+
+- Moved "ISK lost" and "SRP payout" to templates for the "My SRP requests" view
+  DataTable
+- SRP link DataTables are now server-side processed
+- Reformatted fleet time in the "View SRP requests" overview header to match the rest
+  of the app's date and time formatting
+
+## [5.8.0] - 2026-11-09
+
+### Added
+
+- "Pending cost" field to the overview section in the SRP link view, which shows the
+  potential cost of all pending SRP requests for that link
+
+### Fixed
+
+- AttributeError: 'NoneType' object has no attribute 'character_name'
+
+### Removed
+
+- Unnecessary helper functions in favor of Alliance Auth framework functions
+- Unused database field
+
+## [5.7.1] - 2026-11-07
+
+### Fixed
+
+- `display` function in the editable payout field
+
+## [5.7.0] - 2026-11-07
+
+### Added
+
+- `total_cost` property to the `SrpLink` model, which calculates the total cost of all
+  SRP requests for that link to improve performance when displaying the total cost in
+  the Dashboard view
+- DataTable column indices for easier reference
+
+### Fixed
+
+- Date format in the Dashboard tables
+- Put a permission lock on the "show_all_links" Ajax request, so that only users with
+  the `aasrp.manage_srp` permission can see all SRP links when opening the Ajax link
+  directly
+
+### Changed
+
+- Move helper functions into "global" JS
+- Aggregate the total cost of all SRP links instead of running through all SRP requests
+  to calculate the total cost, which should improve performance for instances with a
+  lot of SRP links and requests
+
+## [5.6.1] - 2026-11-06
+
+### Fixed
+
+- Valid URLs are now enforced for killmails and AAR links
+- Displayed text for AAR links in the Dashboard SRP links table
+- Uncaught ReferenceError: `_bootstrapTooltip` is not defined
+- Some table columns that shouldn't be orderable are now not orderable anymore
+
+## [5.6.0] - 2026-11-06
+
+### Added
+
+- Global setting to select who receives the SRP payout, the main character or the
+  character that lost the ship. This setting affects which in-game character info
+  window will be opened when clicking the "Open in-game" button in the SRP requests
+  table
+- Global setting to select how the payout amount is edited, either as popup as it
+  has been the case so far (default), or inline in the table column
+
+### Fixed
+
+- Dashboard card header
+- Dashboard SRP link filter permissions
+
+### Changed
+
+- Dashboard DataTables are now server-side processed, which should improve performance
+  for users with a lot of SRP links and requests
+
+## [5.5.0] - 2026-11-04
+
+### Added
+
+- Additional Information column to the SRP requests table (Thanks @pvyParts)
+- When entering a payout value in the SRP requests table, hitting `Return` now not
+  only saves the value, but also jumps to the next eligible value field, to match
+  the behaviour of the built-in SRP module (Thanks @pvyParts)
+- Simple filter for the SRP links table in the Dashboard view, to show only links
+  with pending requests
+
+### Changed
+
+- Request code is now hidden in the View SRP requests table, as it serves no real
+  purpose there (Throwing the request code in the search field still will result in
+  the SRP request you are looking for)
+- Column sizes in the View SRP requests table have been adjusted
+
+## [5.4.0] - 2026-11-03
+
+### Added
+
+- A button for SRP managers to open a character's info in-game and copy the ISK amount to
+  clipboard for much less of a clickfest during payouts (Thanks @pvyParts)
+
+> [!NOTE]
+>
+> There is an ESI issue with this endpoint where you will want to open an info
+> box before the ESI call will work.
+>
+> [See this ESI issue for details](https://github.com/esi/esi-issues/issues/1349#issuecomment-1557991662)…
+
+### Fixed
+
+- Unhandled upstream failures potentially cause HTTP 500 on SRP submission (Thanks @ev0ldave)
+- SRP request save is not atomic and allows duplicate requests for the same killmail (Thanks @ev0ldave)
+- Translations updated
+
 ## [5.3.0] - 2026-10-04
 
 > [!IMPORTANT]
@@ -65,7 +291,7 @@ Section Order:
 
 ### Fixed
 
-- URL paramater for dropdown filters in "My SRP Requests" view
+- URL parameter for dropdown filters in "My SRP Requests" view
 - Ajax URL name for server-side DataTable in "My SRP Requests" view
 
 ### Changed
@@ -397,7 +623,7 @@ python manage.py collectstatic --noinput
 
 ### Fixed
 
-- Only kill mails from zKillboard need a trailing slash
+- Only killmails from zKillboard need a trailing slash
 
 ## [2.13.1] - 2025-10-07
 
@@ -653,7 +879,7 @@ python manage.py collectstatic --noinput
 
 ### Added
 
-- [EVE-KILL](https://eve-kill.com/) to the list of valid killboards for posting kill mails in SRP requests
+- [EVE-KILL](https://eve-kill.com/) to the list of valid killboards for posting killmails in SRP requests
 
 ### Changed
 
@@ -723,8 +949,8 @@ python manage.py collectstatic --noinput
 
 ### Fixed
 
-- Kill mail detection from zKillboard's API response.\
-  Under certain circumstances, the zKillboard API returns more than one kill mail in
+- Killmail detection from zKillboard's API response.\
+  Under certain circumstances, the zKillboard API returns more than one killmail in
   the response, which caused an error in the SRP request form.
   This has been fixed now.
 
@@ -1399,7 +1625,7 @@ mySQL8**
 
 ### Added
 
-- [EveTools Killboard] as accepted source for SRP request kill mails
+- [EveTools Killboard] as accepted source for SRP request killmails
 
 <!-- Links -->
 
@@ -1438,7 +1664,7 @@ mySQL8**
 
 ### Fixed
 
-- IndexError on invalid kill mail link
+- IndexError on invalid killmail link
 
 ### Changed
 
@@ -1453,7 +1679,7 @@ mySQL8**
 
 ### Changed
 
-- Using regular expression to determine if we're looking at a kill mail link or not
+- Using regular expression to determine if we're looking at a killmail link or not
 
 ## [1.3.2] - 2021-04-06
 
@@ -1867,15 +2093,31 @@ python manage.py aasrp_update_db_relations
 [5.0.0]: https://github.com/ppfeufer/aa-srp/compare/v4.4.0...v5.0.0 "v5.0.0"
 [5.0.1]: https://github.com/ppfeufer/aa-srp/compare/v5.0.0...v5.0.1 "v5.0.1"
 [5.1.0]: https://github.com/ppfeufer/aa-srp/compare/v5.0.1...v5.1.0 "v5.1.0"
+[5.10.0]: https://github.com/ppfeufer/aa-srp/compare/v5.9.0...v5.10.0 "v5.10.0"
+[5.11.0]: https://github.com/ppfeufer/aa-srp/compare/v5.10.0...v5.11.0 "v5.11.0"
+[5.11.1]: https://github.com/ppfeufer/aa-srp/compare/v5.11.0...v5.11.1 "v5.11.1"
+[5.12.0]: https://github.com/ppfeufer/aa-srp/compare/v5.11.1...v5.12.0 "v5.12.0"
+[5.13.0]: https://github.com/ppfeufer/aa-srp/compare/v5.12.0...v5.13.0 "v5.13.0"
+[5.14.0]: https://github.com/ppfeufer/aa-srp/compare/v5.13.0...v5.14.0 "v5.14.0"
+[5.14.1]: https://github.com/ppfeufer/aa-srp/compare/v5.14.0...v5.14.1 "v5.14.1"
+[5.14.2]: https://github.com/ppfeufer/aa-srp/compare/v5.14.1...v5.14.2 "v5.14.2"
 [5.2.0]: https://github.com/ppfeufer/aa-srp/compare/v5.1.0...v5.2.0 "v5.2.0"
 [5.2.1]: https://github.com/ppfeufer/aa-srp/compare/v5.2.0...v5.2.1 "v5.2.1"
 [5.3.0]: https://github.com/ppfeufer/aa-srp/compare/v5.2.1...v5.3.0 "v5.3.0"
+[5.4.0]: https://github.com/ppfeufer/aa-srp/compare/v5.3.0...v5.4.0 "v5.4.0"
+[5.5.0]: https://github.com/ppfeufer/aa-srp/compare/v5.4.0...v5.5.0 "v5.5.0"
+[5.6.0]: https://github.com/ppfeufer/aa-srp/compare/v5.5.0...v5.6.0 "v5.6.0"
+[5.6.1]: https://github.com/ppfeufer/aa-srp/compare/v5.6.0...v5.6.1 "v5.6.1"
+[5.7.0]: https://github.com/ppfeufer/aa-srp/compare/v5.6.1...v5.7.0 "v5.7.0"
+[5.7.1]: https://github.com/ppfeufer/aa-srp/compare/v5.7.0...v5.7.1 "v5.7.1"
+[5.8.0]: https://github.com/ppfeufer/aa-srp/compare/v5.7.1...v5.8.0 "v5.8.0"
+[5.9.0]: https://github.com/ppfeufer/aa-srp/compare/v5.8.0...v5.9.0 "v5.9.0"
 [aa discord notify]: https://gitlab.com/ErikKalkoken/aa-discordnotify "AA Discord Notify"
 [aa fleet pings]: https://github.com/ppfeufer/aa-fleetpings "AA Fleet Pings"
 [aa-discordbot]: https://github.com/pvyParts/allianceauth-discordbot "AA-Discordbot"
 [evetools killboard]: https://kb.evetools.org/ "EveTools Killboard"
-[in development]: https://github.com/ppfeufer/aa-srp/compare/v5.3.0...HEAD "In Development"
+[in development]: https://github.com/ppfeufer/aa-srp/compare/v5.14.2...HEAD "In Development"
 [keep a changelog]: http://keepachangelog.com/ "Keep a Changelog"
 [semantic versioning]: http://semver.org/ "Semantic Versioning"
-[tooltip: change srp payout amount]: https://raw.githubusercontent.com/ppfeufer/aa-srp/master/docs/images/tooltip-change-srp-payout-amount.png "Tooltip: Change SRP Payout Amount"
+[tooltip: change srp payout amount]: https://raw.githubusercontent.com/ppfeufer/aa-srp/master/docs/images/changelog/tooltip-change-srp-payout-amount.jpg "Tooltip: Change SRP Payout Amount"
 [v1.16.0 (yanked)]: https://github.com/ppfeufer/aa-srp/releases/tag/v1.16.0 "1.16.0 (YANKED)"

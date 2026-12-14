@@ -1,152 +1,129 @@
-/* global _bootstrapTooltip, moment, aaSrpSettings, fetchGet, numberFormatter, _removeSearchFromColumnControl, DataTable */
+/* global _bootstrapTooltip, _formatCurrency, _removeSearchFromColumnControl, aaSrpSettings, DataTable, moment */
 
 $(document).ready(() => {
     'use strict';
 
     const elementTableSrpLinks = $('#table_tab-srp-links');
 
-    console.log('aaSrpSettings:', aaSrpSettings);
+    // DataTable column indices for easier reference
+    const dtColumn = {
+        linkName: 0,
+        creator: 1,
+        fleetTime: 2,
+        fleetType: 3,
+        doctrine: 4,
+        aarLink: 5,
+        srpCode: 6,
+        srpCost: 7,
+        status: 8,
+        pendingRequests: 9,
+        actions: 10
+    };
 
-    /**
-     * Table: SRP Links
-     */
-    let totalSrpAmount = 0;
+    // Initialize DataTable options
+    let dataTableOptions = {
+        ...aaSrpSettings.dataTables,
+        order: [[dtColumn.fleetTime, 'asc']],
+        columnDefs: [
+            // Remove column control search from these columns
+            {
+                targets: [
+                    dtColumn.fleetTime,
+                    dtColumn.pendingRequests,
+                    dtColumn.srpCost
+                ],
+                columnControl: _removeSearchFromColumnControl(aaSrpSettings.dataTables.columnControl, 1)
+            },
+            // Remove column control from these columns completely and make them non-orderable
+            {
+                targets: [
+                    dtColumn.aarLink,
+                    dtColumn.actions
+                ],
+                columnControl: [
+                    {target: 0, content: []},
+                    {target: 1, content: []}
+                ]
+            },
+            // Make these columns non-orderable
+            {
+                targets: [
+                    dtColumn.aarLink,
+                    // dtColumn.pendingRequests,
+                    dtColumn.actions
+                ],
+                orderable: false
+            },
+            // Column definitions for specific columns
+            {
+                target: dtColumn.fleetTime,
+                className: 'srp-link-fleet-time',
+                /**
+                 * Render the fleet time column with formatted date and time.
+                 *
+                 * @param {string} data - The raw data for the fleet time column.
+                 * @returns {string} - The formatted fleet time value.
+                 */
+                render: (data) => {
+                    const value = data.trim();
 
-    fetchGet({url: aaSrpSettings.url.availableSrpLinks})
-        .then((data) => {
-            if (data) {
-                const dt = new DataTable(elementTableSrpLinks, { // eslint-disable-line no-unused-vars
-                    ...aaSrpSettings.dataTables,
-                    data: data,
-                    columns: [
-                        {
-                            data: 'srp_name',
-                            className: 'srp-link-fleet-name'
-                        },
-                        {
-                            data: 'creator',
-                            className: 'srp-link-creator'
-                        },
-                        {
-                            data: {
-                                display: (data) => moment(data.fleet_time).utc().format(aaSrpSettings.datetimeFormat),
-                                filter: (data) => data.fleet_time,
-                                sort: (data) => moment(data.fleet_time).unix()
-                            },
-                            className: 'srp-link-fleet-time'
-                        },
-                        {
-                            data: 'fleet_type',
-                            className: 'srp-link-fleet-type'
-                        },
-                        // {
-                        //     data: 'fleet_commander',
-                        //     className: 'srp-link-fleet-commander'
-                        // },
-                        {
-                            data: 'fleet_doctrine',
-                            className: 'srp-link-fleet-doctrine'
-                        },
-                        {
-                            data: 'aar_link',
-                            className: 'srp-link-aar-link'
-                        },
-                        {
-                            data: 'srp_code',
-                            render: {
-                                display: 'display',
-                                filter: 'sort',
-                                sort: 'sort'
-                            },
-                            className: 'srp-link-code'
-                        },
-                        {
-                            data: {
-                                display: (data) => numberFormatter({
-                                    value: data.srp_costs,
-                                    locales: aaSrpSettings.locale,
-                                    options: {
-                                        style: 'currency',
-                                        currency: 'ISK'
-                                    }
-                                }),
-                                filter: (data) => data.srp_costs,
-                                sort: (data) => data.srp_costs
-                            },
-                            className: 'srp-link-total-cost text-end'
-                        },
-                        {
-                            data: 'srp_status',
-                            className: 'srp-link-status'
-                        },
-                        {
-                            data: 'pending_requests',
-                            className: 'srp-link-pending-requests text-end'
-                        },
-                        {
-                            data: 'actions',
-                            className: 'srp-link-actions text-end'
-                        }
-                    ],
-                    columnDefs: [
-                        {
-                            targets: [2, 5, 7, 9],
-                            columnControl: _removeSearchFromColumnControl(aaSrpSettings.dataTables.columnControl, 1)
-                        },
-                        {
-                            target: 10,
-                            orderable: false,
-                            width: 115,
-                            columnControl: [
-                                {target: 0, content: []},
-                                {target: 1, content: []}
-                            ]
-                        }
-                    ],
-                    order: [[2, 'asc']],
-                    /**
-                     * When ever a row is created…
-                     *
-                     * @param row
-                     * @param data
-                     * @param rowIndex
-                     */
-                    createdRow: (row, data, rowIndex) => {
-                        // Row id attr
-                        $(row)
-                            .attr('data-row-id', rowIndex)
-                            .attr('data-srp-code', data.srp_code.sort);
+                    return moment(value).utc().format(aaSrpSettings.datetimeFormat);
+                }
+            },
+            {
+                target: dtColumn.srpCost,
+                className: 'srp-link-total-cost',
+                /**
+                 * Render the SRP cost column with formatted currency.
+                 *
+                 * @param {int|number} data - The raw data for the SRP cost column.
+                 * @returns {string} - The formatted SRP cost value.
+                 */
+                render: (data) => {
+                    const value = parseInt(data.trim());
 
-                        totalSrpAmount += parseInt(data.srp_costs);
-
-                        $('.srp-dashboard-total-isk-cost-amount').html(
-                            numberFormatter({
-                                value: totalSrpAmount,
-                                locales: aaSrpSettings.locale,
-                                options: {
-                                    style: 'currency',
-                                    currency: 'ISK'
-                                }
-                            })
-                        );
-                    },
-                    initComplete: () => {
-                        const dt = elementTableSrpLinks.DataTable();
-
-                        // Initialize Bootstrap tooltips
-                        _bootstrapTooltip({selector: '#table_tab-srp-links'});
-
-                        // Re-initialize tooltips on each draw
-                        dt.on('draw', () => {
-                            _bootstrapTooltip({selector: '#table_tab-srp-links'});
-                        });
-                    }
-                });
+                    return _formatCurrency(value);
+                },
+                type: 'num'
+            },
+            {
+                target: dtColumn.pendingRequests,
+                className: 'srp-link-pending-requests'
+            },
+            {
+                target: dtColumn.actions,
+                className: 'srp-link-actions text-end'
             }
-        })
-        .catch((error) => {
-            console.error('Error fetching SRP links:', error);
-        });
+        ],
+        initComplete: () => {
+            const dt = elementTableSrpLinks.DataTable();
+
+            _bootstrapTooltip({selector: '#table_tab-srp-links'});
+
+            dt.on('draw', () => {
+                _bootstrapTooltip({selector: '#table_tab-srp-links'});
+            });
+
+            $('input[name="srp-requests-filter"]').on('change', () => dt.draw());
+        }
+    };
+
+    if (aaSrpSettings.paging === false) {
+        dataTableOptions = {
+            ...dataTableOptions,
+            pageLength: 99999,
+            layout: { // See: https://datatables.net/reference/option/layout
+                topStart: null,
+                bottomEnd: null
+            }
+        };
+    }
+
+    // Initialize DataTable
+    const dt = new DataTable(elementTableSrpLinks, dataTableOptions);
+    dt.on('preXhr.dt', (e, settings, data) => {
+        data['filter[has_requests]'] = $('#aasrp-srp-request-filter-pending').is(':checked');
+    });
 
     /**
      * Modals
@@ -161,8 +138,7 @@ $(document).ready(() => {
         const url = button.data('url');
         const name = button.data('name');
 
-        modalEnableSrpLink.find('#modal-button-confirm-enable-srp-link')
-            .attr('href', url);
+        modalEnableSrpLink.find('#modal-button-confirm-enable-srp-link').attr('href', url);
         modalEnableSrpLink.find('.modal-body').html(`${aaSrpSettings.translation.modal.enableSrpLink.body}<p class="fw-bold">${name}</p>`);
     }).on('hide.bs.modal', () => {
         modalEnableSrpLink.find('.modal-body').html('');
@@ -174,8 +150,7 @@ $(document).ready(() => {
         const url = button.data('url');
         const name = button.data('name');
 
-        modalDisableSrpLink.find('#modal-button-confirm-disable-srp-link')
-            .attr('href', url);
+        modalDisableSrpLink.find('#modal-button-confirm-disable-srp-link').attr('href', url);
         modalDisableSrpLink.find('.modal-body').html(`${aaSrpSettings.translation.modal.disableSrpLink.body}<p class="fw-bold">${name}</p>`);
     }).on('hide.bs.modal', () => {
         modalDisableSrpLink.find('.modal-body').html('');

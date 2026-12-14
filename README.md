@@ -30,6 +30,7 @@ ______________________________________________________________________
     - [Your SRP Requests](#your-srp-requests)
     - [SRP Requests Overview](#srp-requests-overview)
     - [SRP Request Details](#srp-request-details)
+- [Requirements](#requirements)
 - [Installation](#installation)
   - [Prerequisites](#prerequisites)
   - [Bare Metal Installation](#bare-metal-installation)
@@ -52,7 +53,10 @@ ______________________________________________________________________
   - [Bare Metal Installation](#bare-metal-installation-2)
   - [Docker Installation](#docker-installation-3)
 - [Permissions](#permissions)
+  - [In-Game UI Actions](#in-game-ui-actions)
 - [Changelog](#changelog)
+  - [5.14.2 - 2026-12-09](#5142---2026-12-09)
+    - [Fixed](#fixed)
 - [Translation Status](#translation-status)
 - [Contributing](#contributing)
 
@@ -66,7 +70,8 @@ ______________________________________________________________________
 
 - Overview of SRP links
 - Overview of your own SRP requests and their status
-- Accepting kill mails from [zKillboard], [EveTools Killboard] and [EVE-Kill]
+- Accepting killmails from [zKillboard], [EveTools Killboard], [EVE-Kill] and the
+  "External Link" from your in-game kill report
 - SRP Request administration is mostly done via ajax and without page reloads
 - Use modern DataTables with filters where ever they're useful
 - Tables fully searchable and sortable
@@ -76,6 +81,9 @@ ______________________________________________________________________
   either [AA-Discordbot], [Discord Notify] or [Discord Proxy] is installed
 - Notify your SRP team (optional) in their Discord channel about new SRP requests, if
   [AA-Discordbot] or [Discord Proxy] is installed
+- Open a pilot's information window in your EVE client straight from the SRP requests
+  view, and copy the payout amount to the clipboard at the same time
+  (needs the ESI scope `esi-ui.open_window.v1`, see [In-Game UI Actions](#in-game-ui-actions))
 
 ### Screenshots<a name="screenshots"></a>
 
@@ -99,6 +107,24 @@ ______________________________________________________________________
 
 ![Image: SRP Request Details]
 
+<!-- requirements:generated:start -->
+
+## Requirements<a name="requirements"></a>
+
+> [!NOTE]
+>
+> All requirements except Python are installed or updated automatically if needed.
+>
+> If the required Alliance Auth version is higher than your installed version, update Alliance Auth manually first to prevent issues.
+
+| Requirement                                                            | Version constraint |
+| ---------------------------------------------------------------------- | ------------------ |
+| Python                                                                 | `>=3.12,<3.15`     |
+| [Alliance Auth](https://pypi.org/project/allianceauth/)                | `>=5.5,<6`         |
+| [Django EVEOnline SDE](https://pypi.org/project/django-eveonline-sde/) | `>=2`              |
+
+<!-- requirements:generated:end -->
+
 ## Installation<a name="installation"></a>
 
 ### Prerequisites<a name="prerequisites"></a>
@@ -120,7 +146,7 @@ Make sure you're in the virtual environment (venv) of your Alliance Auth
 installation Then install the latest release directly from PyPi.
 
 ```shell
-pip install aa-srp==5.3.0
+pip install aa-srp==5.14.2
 ```
 
 #### Step 2: Configure Alliance Auth<a name="step-2-configure-alliance-auth"></a>
@@ -145,10 +171,11 @@ Add the following new task to ensure the SDE data is kept up to date:
 
 ```python
 if "eve_sde" in INSTALLED_APPS:
-    # Run at 12:00 each day
+    # Run 30 minutes past the hour UTC
     CELERYBEAT_SCHEDULE["EVE SDE :: Check for SDE Updates"] = {
         "task": "eve_sde.tasks.check_for_sde_updates",
-        "schedule": crontab(minute="0", hour="12"),
+        "schedule": crontab(minute="30"),
+        "apply_offset": True,
     }
 
     # Set the following when you have a bare metal installation, or Docker with a
@@ -183,7 +210,7 @@ Restart your supervisor services for Auth
 Add the app to your `conf/requirements.txt`
 
 ```requirements
-aa-srp==5.3.0
+aa-srp==5.14.2
 ```
 
 #### Step 2: Update Your AA Settings<a name="step-2-update-your-aa-settings"></a>
@@ -206,10 +233,11 @@ Add the following new task to ensure the SDE data is kept up to date:
 
 ```python
 if "eve_sde" in INSTALLED_APPS:
-    # Run at 12:00 each day
+    # Run 30 minutes past the hour UTC
     CELERYBEAT_SCHEDULE["EVE SDE :: Check for SDE Updates"] = {
         "task": "eve_sde.tasks.check_for_sde_updates",
-        "schedule": crontab(minute="0", hour="12"),
+        "schedule": crontab(minute="30"),
+        "apply_offset": True,
     }
 
     # Set the following when you have a bare metal installation, or Docker with a
@@ -309,7 +337,7 @@ To update your existing installation of AA SRP, first enable your virtual enviro
 Then run the following command to update AA SRP to the latest version.
 
 ```shell
-pip install aa-srp==5.3.0
+pip install aa-srp==5.14.2
 
 python manage.py collectstatic
 python manage.py migrate
@@ -325,7 +353,7 @@ To update your existing installation of AA SRP, first update the version in your
 `conf/requirements.txt` to the latest version.
 
 ```requirements
-aa-srp==5.3.0
+aa-srp==5.14.2
 ```
 
 Then build your Auth container and restart your containers.
@@ -353,9 +381,38 @@ auth migrate
 | `manage_srp`          | Can manage SRP               | Users with this permission can manage the AA SRP Module. Like changing and removing SRP links and requests. |
 | `manage_srp_requests` | Can manage SRP requests      | Users with this permission can manage the SRP requests. Like changing and removing SRP requests.            |
 
+### In-Game UI Actions<a name="in-game-ui-actions"></a>
+
+SRP managers (`manage_srp` or `manage_srp_requests`) can open a pilot's information
+window in their EVE client from the SRP requests view. The same click copies the
+payout amount to the clipboard, ready to paste into the "Give ISK" window.
+
+To use it:
+
+- Make sure the ESI scope `esi-ui.open_window.v1` is enabled for your EVE SSO
+  application on the [EVE Developers](https://developers.eveonline.com/applications)
+  site.
+- Go to "My settings" in the SRP module, click "Add character for in-game UI actions"
+  and log in with the character you play on.
+- Select that character as your "In-game UI character" and save.
+
+The button is only shown once a character is selected. The character has to be logged
+in to EVE for the window to open.
+
+<!-- changelog:generated:start -->
+
 ## Changelog<a name="changelog"></a>
 
-See [CHANGELOG.md]
+### [5.14.2](https://github.com/ppfeufer/aa-srp/compare/v5.14.1...v5.14.2) - 2026-12-09<a name="5142---2026-12-09"></a>
+
+#### Fixed<a name="fixed"></a>
+
+- Bonus group percentage being recalculated when accepting/rejecting SRP requests,
+  which could lead to wrong bonus percentage being displayed after such an action
+
+See the [full changelog](https://github.com/ppfeufer/aa-srp/blob/master/CHANGELOG.md).
+
+<!-- changelog:generated:end -->
 
 ## Translation Status<a name="translation-status"></a>
 
@@ -393,7 +450,6 @@ Please make sure to read the [Contribution Guidelines].\
 [badge: translation status]: https://weblate.ppfeufer.de/widget/alliance-auth-apps/aa-srp/svg-badge.svg "Translation Status"
 [badge: version]: https://img.shields.io/pypi/v/aa-srp?label=release "Version"
 [black code formatter documentation]: http://black.readthedocs.io/en/latest/
-[changelog.md]: https://github.com/ppfeufer/aa-srp/blob/master/CHANGELOG.md "CHANGELOG.md"
 [code of conduct]: https://github.com/ppfeufer/aa-srp/blob/master/CODE_OF_CONDUCT.md
 [contribution guidelines]: https://github.com/ppfeufer/aa-srp/blob/master/CONTRIBUTING.md "Contribution Guidelines"
 [discord notify]: https://gitlab.com/ErikKalkoken/aa-discordnotify "Discord Notify"

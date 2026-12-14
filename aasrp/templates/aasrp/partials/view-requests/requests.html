@@ -13,7 +13,8 @@
                         type="radio"
                         class="btn-check"
                         id="aasrp-srp-request-filter-all"
-                        name="btn-srp-status-filter"
+                        name="srp-request-status-filter"
+                        value=""
                         autocomplete="off"
                         checked
                     >
@@ -28,7 +29,8 @@
                         type="radio"
                         class="btn-check"
                         id="aasrp-srp-request-filter-pending"
-                        name="btn-srp-status-filter"
+                        name="srp-request-status-filter"
+                        value="Pending"
                         autocomplete="off"
                     >
                     <label
@@ -42,7 +44,8 @@
                         type="radio"
                         class="btn-check"
                         id="aasrp-srp-request-filter-approved"
-                        name="btn-srp-status-filter"
+                        name="srp-request-status-filter"
+                        value="Approved"
                         autocomplete="off"
                     >
                     <label
@@ -56,7 +59,8 @@
                         type="radio"
                         class="btn-check"
                         id="aasrp-srp-request-filter-rejected"
-                        name="btn-srp-status-filter"
+                        name="srp-request-status-filter"
+                        value="Rejected"
                         autocomplete="off"
                     >
                     <label
@@ -78,7 +82,6 @@
                         <th class="w-auto">{% translate "Request time" %}</th>
                         <th class="w-auto">{% translate "Requestor" %}</th>
                         <th class="w-auto">{% translate "Character" %}</th>
-                        <th class="w-auto">{% translate "Request code" %}</th>
                         <th class="w-auto">{% translate "Ship" %}</th>
                         <th class="w-auto">{% translate "ISK lost" %}</th>
                         <th class="w-auto">
@@ -91,9 +94,32 @@
                                 ></i>
                             </sup>
                         </th>
+                        <th class="w-auto">
+                            {% translate "Bonus" %}
+                            <sup>
+                                <i
+                                    class="fa-solid fa-circle-question fa-fw"
+                                    data-bs-tooltip="aa-srp"
+                                    title="{% translate 'Eligible bonus SRP percentage. (Not automatically added to the payout amount)' %}"
+                                ></i>
+                            </sup>
+                        </th>
+                        <th class="w-auto">
+                            {% translate "Additional information" %}
+                            <sup>
+                                <i
+                                    class="fa-solid fa-circle-question fa-fw"
+                                    data-bs-tooltip="aa-srp"
+                                    title="{% translate 'Only an excerpt of the first sentence is shown here. To view the full additional information, click on the info icon. This search field searches all comments submitted in response to this SRP request.' %}"
+                                ></i>
+                            </sup>
+                        </th>
                         <th class="w-auto">{% translate "Status" %}</th>
                         <th class="w-auto">{% translate "Actions" %}</th>
                         <th class="w-auto"><!-- {% translate "Bulk actions" %} --></th>
+                        {% comment %}Hidden columns{% endcomment %}
+                        <th class="w-auto"><!-- {% translate "Request code" %} --></th>
+                        <th class="w-auto"><!-- {% translate "Request status" %} --></th>
                     </tr>
                 </thead>
 

@@ -51,7 +51,8 @@ class BaseFormTestCase(BaseTestCase):
             fleet_time=timezone.now(),
             fleet_type=FleetType.objects.first(),
             fleet_doctrine="Test Doctrine",
-            aar_link="http://example.com/aar",
+            aar_link="https://example.com/aar",
+            debrief_link="https://example.com/debrief",
         )
 
         cls.user_jean_luc_picard = create_fake_user(
@@ -232,7 +233,8 @@ class TestSrpLinkForm(BaseTestCase):
             "fleet_time": "2023-10-01 12:00:00",
             "fleet_type": FleetType.objects.first().id,
             "fleet_doctrine": "Test Doctrine",
-            "aar_link": "http://example.com/aar",
+            "aar_link": "https://example.com/aar",
+            "debrief_link": "https://example.com/debrief",
         }
         form = SrpLinkForm(data=form_data)
 
@@ -256,6 +258,7 @@ class TestSrpLinkForm(BaseTestCase):
             "fleet_time": "",
             "fleet_doctrine": "",
             "aar_link": "",
+            "debrief_link": "",
         }
         form = SrpLinkForm(data=form_data)
 
@@ -277,7 +280,8 @@ class TestSrpLinkForm(BaseTestCase):
             "fleet_time": "2023-10-01 12:00:00",
             "fleet_type": None,
             "fleet_doctrine": "Test Doctrine",
-            "aar_link": "http://example.com/aar",
+            "aar_link": "https://example.com/aar",
+            "debrief_link": "https://example.com/debrief",
         }
         form = SrpLinkForm(data=form_data)
 
@@ -297,20 +301,114 @@ class TestSrpLinkUpdateForm(BaseFormTestCase):
         :rtype:
         """
 
-        form_data = {"aar_link": "http://updated-example.com/aar"}
+        form_data = {"aar_link": "https://updated-example.com/aar"}
         form = SrpLinkUpdateForm(instance=self.srp_link, data=form_data)
 
         self.assertTrue(form.is_valid())
 
         updated_instance = form.save()
 
-        self.assertEqual(updated_instance.aar_link, "http://updated-example.com/aar")
+        self.assertEqual(updated_instance.aar_link, "https://updated-example.com/aar")
+
+    def test_saves_valid_debrief_link(self):
+        """
+        Test that the form saves a valid debrief_link correctly.
+
+        :return:
+        :rtype:
+        """
+
+        form_data = {"debrief_link": "https://updated-example.com/debrief"}
+        form = SrpLinkUpdateForm(instance=self.srp_link, data=form_data)
+
+        self.assertTrue(form.is_valid())
+
+        updated_instance = form.save()
+
+        self.assertEqual(
+            updated_instance.debrief_link, "https://updated-example.com/debrief"
+        )
 
 
 class TestSrpRequestForm(BaseFormTestCase):
     """
     Test SrpRequestForm
     """
+
+    def test_accepts_supported_links_and_checks_correct_id(self):
+        """
+        Test that the form accepts supported killboard links and checks for the correct killmail ID.
+
+        :return:
+        """
+
+        examples = (
+            (
+                "https://esi.evetech.net/killmails/139797181/"
+                "acc89db938397301b3bf1205bcfaeee9548971da",
+                "139797181",
+                True,
+            ),
+            ("https://zkillboard.com/kill/139917484/", "139917484", False),
+            ("https://kb.evetools.org/kill/139934120", "139934120", False),
+            ("https://eve-kill.com/kill/139934120", "139934120", False),
+        )
+
+        for link, killmail_id, add_slash in examples:
+            with self.subTest(link=link):
+                form = SrpRequestForm(
+                    data={"killboard_link": link, "additional_info": "Details"}
+                )
+                form.cleaned_data = {"killboard_link": link}
+
+                with patch("aasrp.form.SrpRequest.objects.filter") as mock_filter:
+                    mock_filter.return_value.exists.return_value = False
+
+                    self.assertEqual(
+                        form.clean_killboard_link(), link + "/" if add_slash else link
+                    )
+
+                    mock_filter.assert_called_once_with(killmail_id=killmail_id)
+
+    def test_rejects_duplicate_esi_killmail(self):
+        """
+        Test that the form rejects a duplicate ESI killmail link.
+
+        :return:
+        """
+
+        link = (
+            "https://esi.evetech.net/killmails/139797181/"
+            "acc89db938397301b3bf1205bcfaeee9548971da"
+        )
+        form = SrpRequestForm(
+            data={"killboard_link": link, "additional_info": "Details"}
+        )
+        form.cleaned_data = {"killboard_link": link}
+
+        with patch("aasrp.form.SrpRequest.objects.filter") as mock_filter:
+            mock_filter.return_value.exists.return_value = True
+
+            with self.assertRaises(ValidationError):
+                form.clean_killboard_link()
+
+            mock_filter.assert_called_once_with(killmail_id="139797181")
+
+    def test_rejects_esi_killmail_link_with_invalid_hash(self):
+        """
+        Test that the form rejects an ESI killmail link with an invalid hash.
+
+        :return:
+        """
+
+        link = "https://esi.evetech.net/killmails/139797181/not-a-hash"
+        form = SrpRequestForm(
+            data={"killboard_link": link, "additional_info": "Details"}
+        )
+        form.cleaned_data = {"killboard_link": link}
+
+        with self.assertRaises(ValidationError):
+            form.clean_killboard_link()
 
     def test_accepts_valid_killboard_link(self):
         """
@@ -409,7 +507,7 @@ class TestSrpRequestForm(BaseFormTestCase):
                 form.clean_killboard_link()
 
             self.assertIn(
-                "Invalid link. Please post a link to a kill mail.", str(cm.exception)
+                "Invalid link. Please post a link to a killmail.", str(cm.exception)
             )
 
     def test_rejects_duplicate_killmail_link(self):
@@ -435,7 +533,7 @@ class TestSrpRequestForm(BaseFormTestCase):
                 form.clean_killboard_link()
 
             self.assertIn(
-                "There is already an SRP request for this kill mail.", str(cm.exception)
+                "There is already an SRP request for this killmail.", str(cm.exception)
             )
 
 

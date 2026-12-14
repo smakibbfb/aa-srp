@@ -1,4 +1,4 @@
-/* global _bootstrapTooltip, aaSrpSettings, fetchGet, moment, numberFormatter, _removeSearchFromColumnControl, DataTable */
+/* global _bootstrapTooltip, _formatCurrency, _removeSearchFromColumnControl, aaSrpSettings, DataTable, fetchGet, moment */
 
 $(document).ready(() => {
     'use strict';
@@ -7,24 +7,32 @@ $(document).ready(() => {
         tableUserSrpRequests: $('#table_tab-user-srp-requests'),
         totalSrpCost: $('#srp-dashboard-user-isk-cost-amount')
     };
-    const custom_dt_filter = {
-        request_status: $('#filter-request-status'),
+    const customDtFilter = {
+        request_status: $('#filter-request-status'), // jshint ignore:line
         ship: $('#filter-ship'),
         character: $('#filter-character')
     };
 
     // Display total SRP cost to user
     const userSrpAmount = element.totalSrpCost.data('total-srp-cost') || 0;
-    element.totalSrpCost.html(
-        numberFormatter({
-            value: userSrpAmount,
-            locales: aaSrpSettings.locale,
-            options: {
-                style: 'currency',
-                currency: 'ISK'
-            }
-        })
-    );
+    element.totalSrpCost.html(_formatCurrency(userSrpAmount));
+
+    // DataTable column indices for easier reference
+    const dtColumn = {
+        requestTime: 0,
+        character: 1,
+        requestDetails: 2,
+        ship: 3,
+        iskLoss: 4,
+        srpPayout: 5,
+        status: 6,
+        srpCode: 7, // Invisible: SRP Code (for internal use, not displayed to users)
+        requestCode: 8, // Invisible: Request Code (for internal use, not displayed to users)
+        requestStatus: 9, // Invisible: Request Status (for internal use, not displayed to users)
+        killboardLink: 10 // Invisible: Killboard Link (for internal use, not displayed to users)
+    };
+
+    console.log('CSRF Token:', aaSrpSettings.csrfToken); // Log the CSRF token for debugging purposes
 
     // Initialize DataTable with server-side processing
     const dt = new DataTable(element.tableUserSrpRequests, {
@@ -33,9 +41,11 @@ $(document).ready(() => {
         serverSide: true, // Enable server-side processing
         ajax: {
             url: aaSrpSettings.url.userSrpRequests,
+            type: 'POST',
+            headers: {'X-CSRFToken': aaSrpSettings.csrfToken},
             data: (data) => {
                 const mappedFilters = Object.fromEntries(
-                    Object.entries(custom_dt_filter).map(([key, $el]) => [`dropdown_filter[${key}]`, $el.val()])
+                    Object.entries(customDtFilter).map(([key, $el]) => [`dropdown_filter[${key}]`, $el.val()])
                 );
 
                 return {...data, ...mappedFilters};
@@ -43,94 +53,110 @@ $(document).ready(() => {
             error: (xhr, error) => console.error('Error fetching data:', xhr, error)
         },
         columnDefs: [
+            // Remove ColumnControl search
+            {
+                targets: [
+                    dtColumn.requestTime,
+                    dtColumn.iskLoss,
+                    dtColumn.srpPayout
+                ],
+                columnControl: _removeSearchFromColumnControl(aaSrpSettings.dataTables.columnControl, 1)
+            },
+            // Remove ColumnControl completely for certain columns
+            {
+                target: dtColumn.status,
+                columnControl: [
+                    {target: 0, content: []},
+                    {target: 1, content: []}
+                ]
+            },
             // Request time
             {
-                target: 0,
-                render: (data) => moment(data).utc().format(aaSrpSettings.datetimeFormat),
+                target: dtColumn.requestTime,
                 className: 'srp-request-time',
-                columnControl: _removeSearchFromColumnControl(aaSrpSettings.dataTables.columnControl, 1)
+                /**
+                 * Render the request time column with formatted date and time.
+                 *
+                 * @param {string} data - The raw data for the request time column.
+                 * @returns {string} - The formatted request time value.
+                 */
+                render: (data) => {
+                    const value = data.trim();
+
+                    return moment(value).utc().format(aaSrpSettings.datetimeFormat);
+                }
             },
             // Character
             {
-                target: 1,
+                target: dtColumn.character,
                 className: 'srp-request-character'
             },
-            // Fleet details
+            // Request details
             {
-                target: 2,
+                target: dtColumn.requestDetails,
                 className: 'srp-request-fleet-details'
             },
             // Ship
             {
-                target: 3,
+                target: dtColumn.ship,
                 className: 'srp-request-ship'
             },
             // ISK lost
             {
-                target: 4,
-                render: (data) => numberFormatter({
-                    value: data,
-                    locales: aaSrpSettings.locale,
-                    options: {
-                        style: 'currency',
-                        currency: 'ISK'
-                    }
-                }),
+                target: dtColumn.iskLoss,
                 className: 'srp-request-zkb-loss-amount',
-                columnControl: _removeSearchFromColumnControl(aaSrpSettings.dataTables.columnControl, 1),
+                /**
+                 * Render the ISK lost column with formatted currency.
+                 *
+                 * @param {int|number} data - The raw data for the ISK lost column.
+                 * @returns {string} - The formatted ISK lost value.
+                 */
+                render: (data) => {
+                    const value = parseInt(data.trim());
+
+                    return _formatCurrency(value);
+                },
                 type: 'num'
             },
             // SRP payout
             {
-                target: 5,
-                render: (data) => numberFormatter({
-                    value: data,
-                    locales: aaSrpSettings.locale,
-                    options: {
-                        style: 'currency',
-                        currency: 'ISK'
-                    }
-                }),
+                target: dtColumn.srpPayout,
+                /**
+                 * Render the payout column with formatted currency.
+                 *
+                 * @param {int|number} data - The raw data for the payout column.
+                 * @returns {string} - The formatted payout value.
+                 */
+                render: (data) => {
+                    const value = parseInt(data.trim());
+
+                    return _formatCurrency(value);
+                },
                 className: 'srp-request-payout',
-                columnControl: _removeSearchFromColumnControl(aaSrpSettings.dataTables.columnControl, 1),
                 type: 'num'
             },
             // Status
             {
-                target: 6,
-                render: (data) => data,
+                target: dtColumn.status,
                 className: 'srp-request-status text-end',
                 orderable: false,
-                columnControl: [
-                    {target: 0, content: []},
-                    {target: 1, content: []}
-                ],
+                render: (data) => data,
                 width: '90'
             },
-            // Invisible: SRP Code (for internal use, not displayed to users)
+            // Invisible columns for internal use (not displayed to users)
             {
-                target: 7,
-                visible: false
-            },
-            // Invisible: Request Code (for internal use, not displayed to users)
-            {
-                target: 8,
-                visible: false
-            },
-            // Invisible: Request Status (for internal use, not displayed to users)
-            {
-                target: 9,
-                visible: false
-            },
-            // Invisible: Killboard Link (for internal use, not displayed to users)
-            {
-                target: 10,
+                targets: [
+                    dtColumn.srpCode,
+                    dtColumn.requestCode,
+                    dtColumn.requestStatus,
+                    dtColumn.killboardLink
+                ],
                 visible: false
             }
         ],
         initComplete: () => {
             // Redraw table when filter values change
-            Object.values(custom_dt_filter).forEach(($el) => {
+            Object.values(customDtFilter).forEach(($el) => {
                 $el.on('change', () => dt.draw());
             });
 
